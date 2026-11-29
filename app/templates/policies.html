@@ -6,6 +6,11 @@
 <p class="sub">Your reusable policies. Open one to add or remove email addresses and IP
 addresses. A change applies to every application that uses the policy.</p>
 
+<div class="toolbar">
+  <a class="btn" href="/group/new">+ New group</a>
+  <a class="btn primary" href="/policy/new">+ New policy</a>
+</div>
+
 <div class="panel">
   {% if rows %}
   <div class="table-wrap">
@@ -33,4 +38,17 @@ addresses. A change applies to every application that uses the policy.</p>
   <div class="empty">No reusable policies found.</div>
   {% endif %}
 </div>
+
+{% if unused_groups %}
+<div class="panel">
+  <div class="panel-head">Groups no policy uses yet</div>
+  <div class="panel-body">
+    {% for g in unused_groups %}
+    <div style="margin-bottom:8px">{{ g.name }}
+      <a class="btn small" href="/policy/new?group={{ g.id }}" style="margin-left:8px">Make a policy for it</a></div>
+    {% endfor %}
+    <p class="hint">A group lets nobody in until a policy points at it.</p>
+  </div>
+</div>
+{% endif %}
 {% endblock %}

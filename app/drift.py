@@ -306,7 +306,8 @@ def _explains(entry: dict, difference: dict) -> bool:
     if difference["order"]:
         return entry.get("action") == "reordered"
     if difference["kind"] in ("policy", "group"):
-        return (entry.get("action") == f"{difference['kind']} edited"
+        return (entry.get("action") in (f"{difference['kind']} edited",
+                                        f"{difference['kind']} created")
                 and entry.get("target") == difference["name"])
     text = f"{entry.get('target') or ''} {entry.get('detail') or ''}"
     return any(_mentions(text, host) for host in difference["hostnames"])

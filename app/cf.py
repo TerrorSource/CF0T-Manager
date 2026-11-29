@@ -145,6 +145,16 @@ class CloudflareClient:
             "PUT", f"/accounts/{self.account_id}/access/policies/{policy_id}", json=payload
         )
 
+    async def create_policy(self, payload: dict) -> dict:
+        return await self._request(
+            "POST", f"/accounts/{self.account_id}/access/policies", json=payload
+        )
+
+    async def create_group(self, payload: dict) -> dict:
+        return await self._request(
+            "POST", f"/accounts/{self.account_id}/access/groups", json=payload
+        )
+
     async def list_groups(self) -> list[dict]:
         return await self._paginated(f"/accounts/{self.account_id}/access/groups")
 

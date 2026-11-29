@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% set active_page = 'policies' %}
+{% from "_entries.html" import lists, add_ip_script with context %}
+{% block content %}
+<h1>New {{ kind }}</h1>
+<p class="sub">{% if kind == 'group' %}A group is a named list of email addresses and IP addresses.
+  It does nothing on its own: a policy has to point at it.{% else %}A policy decides who gets into
+  the applications it is attached to. Attach it to an application on that application's Edit
+  page afterwards.{% endif %}</p>
+
+<form method="post" action="/{{ kind }}/new">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="panel">
+    <div class="panel-body">
+      <div class="field" style="max-width:420px">
+        <label for="name">Name</label>
+        <input type="text" id="name" name="name" value="{{ name }}" required autofocus
+               placeholder="{{ 'IP Jordy' if kind == 'group' else 'IP-Jordy-Policy' }}">
+      </div>
+
+      {% if kind == 'policy' %}
+      <fieldset>
+        <legend>What it does</legend>
+        {% for value, label in decisions.items() %}
+        <div class="check">
+          <input type="radio" id="decision-{{ value }}" name="decision" value="{{ value }}" {{ 'checked' if decision == value }}>
+          <label for="decision-{{ value }}">{{ label }}
+            <span class="hint">{{ {'allow': '— whoever matches may log in',
+                                   'bypass': '— whoever matches gets in without logging in; IP addresses only',
+                                   'deny': '— whoever matches is refused'}[value] }}</span></label>
+        </div>
+        {% endfor %}
+      </fieldset>
+
+      {% if groups %}
+      <fieldset>
+        <legend>Groups it lets in</legend>
+        {% for g in groups %}
+        <div class="check">
+          <input type="checkbox" id="group-{{ g.id }}" name="groups" value="{{ g.id }}" {{ 'checked' if g.id in chosen }}>
+          <label for="group-{{ g.id }}">{{ g.name }} <span class="hint">({{ entries_of(g) }} entr{{ 'y' if entries_of(g) == 1 else 'ies' }})</span></label>
+        </div>
+        {% endfor %}
+      </fieldset>
+      {% endif %}
+      {% endif %}
+
+      <p class="hint" style="margin-top:0">{{ 'Who is in it' if kind == 'group' else 'And who else, directly in the policy' }}:
+        one entry per line, with <span class="mono">until 2026-12-31</span> and
+        <span class="mono"># a note</span> if you like.</p>
+      {{ lists(item, "") }}
+
+      <div class="form-actions">
+        <button class="btn primary" type="submit">Create {{ kind }}</button>
+        <a class="btn" href="/policies">Cancel</a>
+      </div>
+    </div>
+  </div>
+</form>
+{{ add_ip_script() }}
+{% endblock %}

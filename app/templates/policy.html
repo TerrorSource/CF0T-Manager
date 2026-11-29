@@ -1,25 +1,6 @@
 {% extends "base.html" %}
 {% set active_page = 'policies' %}
-{% macro lists(item, bypass_note) %}
-      <div class="grid c2">
-        <div class="field">
-          <label>Email addresses, one per line
-            <textarea name="emails" rows="8" spellcheck="false" class="mono">{{ item.emails }}</textarea></label>
-          {% if bypass_note %}<div class="hint">{{ bypass_note }}</div>{% endif %}
-        </div>
-        <div class="field">
-          <label>IP addresses or ranges, one per line
-            <textarea name="ips" rows="8" spellcheck="false" class="mono">{{ item.ips }}</textarea></label>
-          {% if my_ip %}
-            {% if item.has_my_ip %}
-            <div class="hint">Your IP address right now, <span class="mono">{{ my_ip }}</span>, is already in here.</div>
-            {% else %}
-            <button type="button" class="btn small" data-add-ip="{{ my_ip }}" style="margin-top:8px">Add my IP address ({{ my_ip }})</button>
-            {% endif %}
-          {% endif %}
-        </div>
-      </div>
-{% endmacro %}
+{% from "_entries.html" import lists, add_ip_script with context %}
 {% block content %}
 <h1>{{ policy.name }}</h1>
 <p class="sub">
@@ -73,16 +54,5 @@
     </div>
   </div>
 </form>
-<script nonce="{{ csp_nonce }}">
-// Fills in the address; saving stays a separate, deliberate click.
-for (const button of document.querySelectorAll("[data-add-ip]")) {
-  button.addEventListener("click", () => {
-    const box = button.closest("form").querySelector("textarea[name=ips]");
-    box.value = box.value.replace(/\s+$/, "") + (box.value.trim() ? "\n" : "") + button.dataset.addIp;
-    button.disabled = true;
-    button.textContent = "Added — click Save to keep it";
-    box.focus();
-  });
-}
-</script>
+{{ add_ip_script() }}
 {% endblock %}

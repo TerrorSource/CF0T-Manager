@@ -3,7 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from test_app import TUNNEL, login, make_client, post  # noqa: F401  (shared mock transport)
-from app import auth, main
+from app import auth, main, web
 from app.config import settings
 
 # both spellings: CF0T_* is current, CFZT_* is still honoured
@@ -17,11 +17,11 @@ def blank_install(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     saved = dict(settings.store._data)
     settings.store.clear()
-    main.reset_client()
+    web.reset_client()
     yield TestClient(main.app)
     settings.store.clear()
     settings.store.update(**saved)
-    main.reset_client()
+    web.reset_client()
 
 
 def test_everything_redirects_to_the_wizard(blank_install):

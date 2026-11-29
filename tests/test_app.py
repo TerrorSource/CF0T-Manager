@@ -12,7 +12,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from app import auth, backups, cf, changelog, entries, services, main
+from app import auth, backups, cf, changelog, entries, jobs, services, main, web
+from app.routes import account, applications, policies
 from app.cf import CloudflareError
 from app.config import settings
 
@@ -129,8 +130,20 @@ def handler(request: httpx.Request) -> httpx.Response:
         return ok([{"id": "idp-google", "name": "Google", "type": "google"},
                    {"id": "idp-otp", "name": "", "type": "onetimepin"}]
                   if page == "1" else [])
+    if path.endswith("/access/policies") and method == "POST":
+        assert body.get("include"), "Cloudflare refuses a policy without a rule"
+        new = dict(body, id=f"pol{len(STATE['policies']) + 1}")
+        STATE["policies"].append(new)
+        return ok(new)
     if path.endswith("/access/policies"):
         return ok(STATE["policies"] if page == "1" else [])
+    if path.endswith("/access/groups") and method == "POST":
+        if STATE.get("groups_read_only"):
+            return httpx.Response(403, json={"success": False, "result": None, "errors": [
+                {"code": 10000, "message": "Authentication error"}]})
+        new = dict(body, id=f"grp{len(STATE['groups']) + 1}")
+        STATE["groups"].append(new)
+        return ok(new)
     if path.endswith("/access/groups"):
         return ok(STATE["groups"] if page == "1" else [])
     if "/access/groups/" in path:
@@ -197,7 +210,7 @@ def make_client(token: str, account_id: str, timeout: float = 30.0) -> cf.Cloudf
     return client
 
 
-main.CloudflareClient = make_client
+web.CloudflareClient = make_client
 settings.store.clear()
 settings.save(tunnel_id=TUNNEL)
 
@@ -206,17 +219,17 @@ tc = TestClient(main.app)
 
 @pytest.fixture(autouse=True)
 def clean_state():
-    main.reset_client()
+    web.reset_client()
     services.invalidate_overview()
     yield
 
 
 def post(client, url, data=None, **kwargs):
     """POST the way a browser does: echo the CSRF cookie back in the form."""
-    token = client.cookies.get(main.CSRF_COOKIE)
+    token = client.cookies.get(web.CSRF_COOKIE)
     if not token:
         client.get("/login")
-        token = client.cookies.get(main.CSRF_COOKIE)
+        token = client.cookies.get(web.CSRF_COOKIE)
     payload = dict(data or {})
     payload.setdefault("csrf_token", token)
     return client.post(url, data=payload, **kwargs)
@@ -263,11 +276,11 @@ def test_the_login_form_still_works_after_reopening_it_from_history():
     auth.reset_throttle()
     fresh = TestClient(main.app)
     fresh.get("/login")
-    stale = fresh.cookies.get(main.CSRF_COOKIE)
+    stale = fresh.cookies.get(web.CSRF_COOKIE)
 
     r = post(fresh, "/login", data={"password": "secret"}, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/"
-    assert fresh.cookies.get(main.CSRF_COOKIE) != stale, "the token moved on"
+    assert fresh.cookies.get(web.CSRF_COOKIE) != stale, "the token moved on"
 
     r = fresh.post("/login", data={"password": "secret", "csrf_token": stale},
                    follow_redirects=False)
@@ -353,7 +366,7 @@ def test_a_failed_attempt_does_not_block_the_event_loop():
     """The delay after a wrong password must be awaited, not slept through:
     time.sleep in an async route freezes every other request."""
     import inspect
-    code = [line.split("#")[0] for line in inspect.getsource(main.login).splitlines()]
+    code = [line.split("#")[0] for line in inspect.getsource(account.login).splitlines()]
     assert any("await asyncio.sleep" in line for line in code)
     assert not any("time.sleep" in line for line in code)
 
@@ -632,12 +645,12 @@ def test_abandoned_restore_uploads_are_cleaned_up():
     from app.config import settings as _settings
     stale = _settings.data_dir / "restore-stale.json"
     stale.write_text("{}", encoding="utf-8")
-    old = _time.time() - main.RESTORE_TTL - 60
+    old = _time.time() - jobs.RESTORE_TTL - 60
     os.utime(stale, (old, old))
     fresh = _settings.data_dir / "restore-fresh.json"
     fresh.write_text("{}", encoding="utf-8")
 
-    main.purge_restore_uploads()
+    jobs.purge_restore_uploads()
     assert not stale.exists(), "an hour-old upload is removed"
     assert fresh.exists(), "a recent one is kept"
     fresh.unlink()
@@ -705,9 +718,9 @@ def test_an_app_covering_several_hostnames_is_matched_on_all_of_them():
 
 
 async def _overview():
-    main.reset_client()
+    web.reset_client()
     services.invalidate_overview()
-    return await main.manager().load_overview()
+    return await web.manager().load_overview()
 
 
 def test_route_order_can_be_changed():
@@ -874,7 +887,7 @@ def test_an_unreadable_provider_list_never_opens_an_app_up(monkeypatch):
     async def no_providers():
         return []
 
-    monkeypatch.setattr(main, "safe_identity_providers", no_providers)
+    monkeypatch.setattr(applications, "safe_identity_providers", no_providers)
 
     page = tc.get("/edit?h=sonarr.makooy.nl&p=").text
     assert "cannot be read" in page and "Identity Providers" in page
@@ -899,7 +912,7 @@ def test_creating_an_app_is_refused_while_the_list_is_unreadable(monkeypatch):
     async def no_providers():
         return []
 
-    monkeypatch.setattr(main, "safe_identity_providers", no_providers)
+    monkeypatch.setattr(applications, "safe_identity_providers", no_providers)
     base = {"hostname": "blind", "zone": "makooy.nl", "scheme": "http",
             "origin_host": "192.168.1.9", "origin_port": "8080",
             "create_app": "1", "app_name": "Blind", "policies": ["pol1"]}
@@ -1051,7 +1064,7 @@ def test_a_failed_predelete_backup_asks_before_continuing(monkeypatch):
     async def broken(reason):
         raise CloudflareError("Cloudflare is unreachable")
 
-    monkeypatch.setattr(main, "collect_backup", broken)
+    monkeypatch.setattr(jobs, "collect_backup", broken)
     data = {"hostname": "sonarr.makooy.nl", "path": "", "del_route": "1", "del_app": "1"}
 
     r = post(tc, "/delete", data=data)
@@ -1118,9 +1131,9 @@ def test_logging_in_hands_out_a_new_csrf_token():
     auth.reset_throttle()
     fresh = TestClient(main.app)
     fresh.get("/login")
-    before = fresh.cookies.get(main.CSRF_COOKIE)
+    before = fresh.cookies.get(web.CSRF_COOKIE)
     post(fresh, "/login", data={"password": "secret"}, follow_redirects=False)
-    after = fresh.cookies.get(main.CSRF_COOKIE)
+    after = fresh.cookies.get(web.CSRF_COOKIE)
     assert before and after and before != after, "a token from before the login is not reused"
 
 
@@ -1128,14 +1141,14 @@ def test_backup_due_logic():
     import time as _time
     for item in backups.listing():
         backups.remove(item["name"])
-    assert main.backup_due() is True, "with no backup at all, one is due"
+    assert jobs.backup_due() is True, "with no backup at all, one is due"
 
     backups.write({"format": backups.FORMAT}, "auto")
-    assert main.backup_due() is False, "one was just written"
-    assert main.backup_due(_time.time() + 25 * 3600) is True, "a day later it is due again"
+    assert jobs.backup_due() is False, "one was just written"
+    assert jobs.backup_due(_time.time() + 25 * 3600) is True, "a day later it is due again"
 
     settings.save(auto_backup=False)
-    assert main.backup_due(_time.time() + 25 * 3600) is False, "unless it is switched off"
+    assert jobs.backup_due(_time.time() + 25 * 3600) is False, "unless it is switched off"
     settings.save(auto_backup=True)
     for item in backups.listing():
         backups.remove(item["name"])
@@ -1620,12 +1633,12 @@ def test_an_end_date_is_logged_and_carried_out():
     assert "err=" not in r.headers["location"], r.headers["location"]
     assert changelog.entries()[0]["detail"] == f"added 198.51.100.7/32 until {LATER}"
 
-    main.reset_client()
-    asyncio.run(main.expire_entries(_dt.date.fromisoformat(LATER)))
+    web.reset_client()
+    asyncio.run(policies.expire_entries(_dt.date.fromisoformat(LATER)))
     assert any(i["ip"]["ip"] == "198.51.100.7/32" for i in _group("grp1")["include"]), \
         "still in on its last day"
-    asyncio.run(main.expire_entries(_dt.date.fromisoformat(LATER) + _dt.timedelta(days=1)))
-    main.reset_client()
+    asyncio.run(policies.expire_entries(_dt.date.fromisoformat(LATER) + _dt.timedelta(days=1)))
+    web.reset_client()
     assert [r["ip"]["ip"] for r in _group("grp1")["include"]] == \
         ["84.83.54.160/32", "2001:db8:7304::/64"]
     assert _group("grp1")["name"] == "IP Books", "the rest of the group is kept"
@@ -1647,10 +1660,10 @@ def test_end_dates_that_cannot_be_used():
     (settings.data_dir / changelog.FILE).unlink(missing_ok=True)
     _group("grp1")["include"] = [{"ip": {"ip": "84.83.54.160/32"}}]
     entries.put("group:grp1", {"84.83.54.160/32": {"until": yesterday}})
-    main.reset_client()
-    asyncio.run(main.expire_entries())
-    asyncio.run(main.expire_entries())
-    main.reset_client()
+    web.reset_client()
+    asyncio.run(policies.expire_entries())
+    asyncio.run(policies.expire_entries())
+    web.reset_client()
     assert _group("grp1")["include"] == [{"ip": {"ip": "84.83.54.160/32"}}]
     assert len(changelog.entries()) == 1 and "only entry left" in changelog.entries()[0]["detail"]
     # ...and the passed date does not block saving the form as it stands.
@@ -1700,3 +1713,74 @@ def test_groups_can_be_put_back_from_a_backup():
     assert entries.get("group:grp1") == {"84.83.54.160/32": {"note": "Jordy"}}
     assert [e["action"] for e in changelog.entries()[:2]] == ["restored", "group edited"]
     assert changelog.entries()[1]["target"] == "IP Books"
+
+
+
+# ------------------------------------------------------ new groups, policies ---
+def test_a_new_group_starts_with_its_entries_and_notes():
+    reset_state()
+    login()
+    (settings.data_dir / changelog.FILE).unlink(missing_ok=True)
+    assert 'name="name"' in tc.get("/group/new").text
+    r = post(tc, "/group/new", data={"name": "IP Jordy", "emails": "",
+                                     "ips": f"203.0.113.80  # Jordy thuis\n198.51.100.9 until {LATER}"},
+             follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/policies"), r.text
+    group = STATE["groups"][-1]
+    assert group["name"] == "IP Jordy"
+    assert group["include"] == [{"ip": {"ip": "203.0.113.80/32"}}, {"ip": {"ip": "198.51.100.9/32"}}]
+    assert entries.get(f"group:{group['id']}") == {
+        "203.0.113.80/32": {"note": "Jordy thuis"}, "198.51.100.9/32": {"until": LATER}}
+    entry = changelog.entries()[0]
+    assert (entry["action"], entry["target"]) == ("group created", "IP Jordy")
+    page = tc.get("/policies").text
+    assert "Groups no policy uses yet" in page and f"/policy/new?group={group['id']}" in page
+
+
+def test_a_new_policy_points_at_groups_and_shows_up_for_editing():
+    reset_state()
+    login()
+    form = tc.get("/policy/new?group=grp1").text
+    assert 'value="grp1" checked' in form and "IP Books" in form
+    r = post(tc, "/policy/new", data={"name": "IP-Jordy-Policy", "decision": "bypass",
+                                      "groups": ["grp1"], "emails": "", "ips": "203.0.113.81"},
+             follow_redirects=False)
+    assert r.status_code == 303, r.text
+    policy = STATE["policies"][-1]
+    assert r.headers["location"].startswith(f"/policy?id={policy['id']}")
+    assert policy["decision"] == "bypass" and policy["name"] == "IP-Jordy-Policy"
+    assert policy["include"] == [{"group": {"id": "grp1"}}, {"ip": {"ip": "203.0.113.81/32"}}]
+    assert "Group: IP Books" in tc.get(f"/policy?id={policy['id']}").text
+    assert "IP-Jordy-Policy" in tc.get("/new").text, "offered on the application form"
+    assert changelog.entries()[0]["detail"] == "groups IP Books; with 203.0.113.81/32"
+
+
+def test_new_groups_and_policies_that_cannot_work_are_refused():
+    reset_state()
+    login()
+    before = (copy.deepcopy(STATE["groups"]), copy.deepcopy(STATE["policies"]))
+    r = post(tc, "/group/new", data={"name": "ip books", "emails": "", "ips": "203.0.113.1"})
+    assert "already a group called" in r.text
+    r = post(tc, "/group/new", data={"name": "Empty", "emails": "", "ips": ""})
+    assert "at least one email address or IP address" in r.text
+    r = post(tc, "/group/new", data={"name": "Typo", "emails": "", "ips": "192.168.1.10/24"})
+    assert "did you mean 192.168.1.0/24" in r.text and 'value="Typo"' in r.text
+    r = post(tc, "/policy/new", data={"name": "P", "decision": "bypass",
+                                      "emails": "someone@example.org", "ips": ""})
+    assert "cannot know their email address" in r.text
+    r = post(tc, "/policy/new", data={"name": "P", "decision": "allow",
+                                      "groups": ["not-a-group"], "emails": "", "ips": ""})
+    assert "or pick a group" in r.text, "an unknown group does not count as a rule"
+    r = post(tc, "/policy/new", data={"name": "P", "decision": "maybe", "ips": "203.0.113.1"})
+    assert "Pick what the policy does" in r.text
+    STATE["groups_read_only"] = True
+    r = post(tc, "/group/new", data={"name": "New", "emails": "", "ips": "203.0.113.1"})
+    assert "to Edit" in r.text
+    assert (STATE["groups"], STATE["policies"]) == before
+
+
+def test_created_groups_count_as_ours_in_drift():
+    _fresh_backup_and_log()
+    post(tc, "/group/new", data={"name": "IP Jordy", "emails": "", "ips": "203.0.113.80"})
+    outside, through = tc.get("/drift").text.split("Made through this tool")
+    assert "IP Jordy" not in outside and "IP Jordy" in through

@@ -73,6 +73,8 @@ Open `http://<your-nas-ip>:8099`. The tabs:
   An entry with an end date is taken out automatically the day after; the
   change log shows it with *end date* as its source. When you open the page
   from outside your home network, a button adds the address you are on now.
+  *New group* and *New policy* create them from scratch; a new policy is then
+  attached to an application on that application's Edit page.
 - **Backup** — download the whole configuration, or keep copies in `/data`.
   Restoring always shows the difference first.
 - **Changes** — what this tool changed, when, and from which address. Changes
@@ -253,8 +255,17 @@ Python + FastAPI with server-rendered Jinja templates, talking to the Cloudflare
 - An empty `allowed_idps` is not "none", it is "all of them", which is why the
   create call always sends the list explicitly.
 
+- Policies rarely hold addresses themselves: they point at **Access groups**,
+  and the addresses live there. A group's PUT replaces the whole group too.
+
 The overview costs four or five calls, so they run in parallel and the result is
 cached for a minute, dropped on every write. Filtering is done in the browser.
+
+Where things are: `app/main.py` sets up the app and its middleware,
+`app/web.py` holds what every page shares (the Cloudflare client, rendering,
+the CSRF token), `app/jobs.py` the backups and the background job, and
+`app/routes/` one module per area of the page. `app/cf.py` is the API client,
+`app/services.py` the logic that treats route, application and DNS as one.
 
 ## Disclaimer
 
