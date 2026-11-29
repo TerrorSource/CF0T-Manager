@@ -71,6 +71,10 @@ class Store:
     def get(self, key: str, default=None):
         return self._data.get(key, default)
 
+    def as_dict(self) -> dict:
+        with self._lock:
+            return json.loads(json.dumps(self._data))
+
     def update(self, **values) -> None:
         with self._lock:
             self._data.update(values)

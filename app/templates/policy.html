@@ -1,17 +1,22 @@
 {% extends "base.html" %}
 {% set active_page = 'policies' %}
-{% macro lists(emails, ips, bypass_note) %}
+{% macro lists(item, bypass_note) %}
       <div class="grid c2">
         <div class="field">
           <label>Email addresses, one per line
-            <textarea name="emails" rows="8" spellcheck="false">{{ emails }}</textarea></label>
+            <textarea name="emails" rows="8" spellcheck="false" class="mono">{{ item.emails }}</textarea></label>
           {% if bypass_note %}<div class="hint">{{ bypass_note }}</div>{% endif %}
         </div>
         <div class="field">
           <label>IP addresses or ranges, one per line
-            <textarea name="ips" rows="8" spellcheck="false" class="mono">{{ ips }}</textarea></label>
-          <div class="hint">A single address like <span class="mono">203.0.113.4</span> or a
-            range like <span class="mono">203.0.113.0/24</span>.</div>
+            <textarea name="ips" rows="8" spellcheck="false" class="mono">{{ item.ips }}</textarea></label>
+          {% if my_ip %}
+            {% if item.has_my_ip %}
+            <div class="hint">Your IP address right now, <span class="mono">{{ my_ip }}</span>, is already in here.</div>
+            {% else %}
+            <button type="button" class="btn small" data-add-ip="{{ my_ip }}" style="margin-top:8px">Add my IP address ({{ my_ip }})</button>
+            {% endif %}
+          {% endif %}
         </div>
       </div>
 {% endmacro %}
@@ -22,6 +27,9 @@
   {% if policy.decision == 'bypass' %}Whoever matches gets in without logging in.{% endif %}
   Used by {{ apps|join(', ') if apps else 'no application' }}.
 </p>
+<p class="hint" style="margin:-12px 0 20px">One entry per line. Add <span class="mono">until 2026-12-31</span>
+  to let it in only until the end of that day, and <span class="mono"># a note</span> to say whose
+  it is. Notes and end dates are kept by this tool; Cloudflare has no field for them.</p>
 {% set bypass_note = "A bypass policy cannot know who someone is, so new email addresses are refused here." if policy.decision == 'bypass' else "" %}
 
 {% for item in groups %}
@@ -34,7 +42,7 @@
       {% if item.shared_with %}<span class="badge warn" style="margin-left:8px">also in {{ item.shared_with|join(', ') }}</span>{% endif %}
     </div>
     <div class="panel-body">
-      {{ lists(item.emails, item.ips, bypass_note) }}
+      {{ lists(item, bypass_note) }}
       {% if item.others %}<p class="hint">Also in this group, left as it is: {% for r in item.others %}{{ describe(r) }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
       <p class="hint">This policy lets in whoever is in the group.{% if item.shared_with %} A change here applies to every policy that uses the group.{% endif %}</p>
       <div class="form-actions">
@@ -52,7 +60,7 @@
     <div class="panel-head">{{ 'Directly in this policy' if groups else 'Include' }}</div>
     <div class="panel-body">
       {% if groups %}<p class="hint" style="margin-top:0">Entries here belong to this policy alone, not to a group.</p>{% endif %}
-      {{ lists(emails, ips, bypass_note) }}
+      {{ lists(own, bypass_note) }}
       {% if others %}
       <p class="hint">Also in Include, left as it is: {{ others|join(', ') }}.</p>
       {% endif %}
@@ -65,4 +73,16 @@
     </div>
   </div>
 </form>
+<script nonce="{{ csp_nonce }}">
+// Fills in the address; saving stays a separate, deliberate click.
+for (const button of document.querySelectorAll("[data-add-ip]")) {
+  button.addEventListener("click", () => {
+    const box = button.closest("form").querySelector("textarea[name=ips]");
+    box.value = box.value.replace(/\s+$/, "") + (box.value.trim() ? "\n" : "") + button.dataset.addIp;
+    button.disabled = true;
+    button.textContent = "Added — click Save to keep it";
+    box.focus();
+  });
+}
+</script>
 {% endblock %}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import ipaddress
 import re
 import time
@@ -148,6 +149,10 @@ READ_ONLY_GROUP_FIELDS = ("id", "uid", "created_at", "updated_at")
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 
+def plural(count: int, one: str, many: str = "") -> str:
+    return f"{count} {one if count == 1 else (many or one + 's')}"
+
+
 def policy_entries(policy: dict) -> tuple[list[str], list[str], list[dict]]:
     """(emails, IP ranges, every other include rule) of a policy."""
     emails, ips, others = [], [], []
@@ -175,26 +180,82 @@ def normalize_ip(value: str) -> str:
                          f"or {value.split('/')[0]} on its own?") from None
 
 
-def parse_entries(text: str, kind: str) -> tuple[list[str], list[str]]:
-    """One entry per line (commas and spaces work too). Returns (entries, errors)."""
-    out, errors = [], []
-    for raw in re.split(r"[\s,;]+", text or ""):
-        if not raw:
-            continue
-        if kind == "email":
-            value = raw.lower()
-            if not EMAIL.fullmatch(value):
-                errors.append(f"{raw} is not an email address.")
-                continue
-        else:
+UNTIL = re.compile(r"\buntil\b\s*(\S*)", re.IGNORECASE)
+
+
+def entry_key(value: str, kind: str) -> str:
+    """The form an entry is compared and looked up in."""
+    if kind == "email":
+        return value.lower()
+    try:
+        return normalize_ip(value)
+    except ValueError:
+        return value
+
+
+def parse_entries(text: str, kind: str) -> tuple[list[str], dict[str, dict], list[str]]:
+    """One entry per line, optionally with an end date and a note:
+
+        203.0.113.4  until 2026-12-31  # hotel
+
+    Several entries on one line share its date and note. Returns (entries,
+    {entry: {"note", "until"}}, errors)."""
+    out: list[str] = []
+    meta: dict[str, dict] = {}
+    errors: list[str] = []
+    for line in (text or "").splitlines():
+        left, _, note = line.partition("#")
+        until = ""
+        found = UNTIL.search(left)
+        if found:
+            left = left[:found.start()] + left[found.end():]
             try:
-                value = normalize_ip(raw)
-            except ValueError as exc:
-                errors.append(str(exc))
+                day = dt.date.fromisoformat(found.group(1))
+            except ValueError:
+                errors.append(f"\u201c{found.group(0).strip()}\u201d needs a date like "
+                              f"until 2026-12-31.")
                 continue
-        if value not in out:
-            out.append(value)
-    return out, errors
+            until = day.isoformat()
+        for raw in re.split(r"[\s,;]+", left):
+            if not raw:
+                continue
+            if kind == "email":
+                value = raw.lower()
+                if not EMAIL.fullmatch(value):
+                    errors.append(f"{raw} is not an email address.")
+                    continue
+            else:
+                try:
+                    value = normalize_ip(raw)
+                except ValueError as exc:
+                    errors.append(str(exc))
+                    continue
+            if value not in out:
+                out.append(value)
+            if note.strip() or until:
+                meta[value] = {"note": note.strip(), "until": until}
+    return out, meta, errors
+
+
+def format_entries(values: list[str], meta: dict[str, dict], kind: str) -> str:
+    """The text a textarea shows: the inverse of parse_entries."""
+    lines = []
+    for value in values:
+        info = meta.get(entry_key(value, kind)) or {}
+        line = value
+        if info.get("until"):
+            line += f"  until {info['until']}"
+        if info.get("note"):
+            line += f"  # {info['note']}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def describe_entry(value: str, meta: dict[str, dict], kind: str) -> str:
+    """'84.83.54.160/32 (Jordy, until 2026-12-31)' for an overview."""
+    info = meta.get(entry_key(value, kind)) or {}
+    extra = [x for x in (info.get("note"), info.get("until") and f"until {info['until']}") if x]
+    return f"{value} ({', '.join(extra)})" if extra else value
 
 
 def group_ids(holder: dict) -> list[str]:
@@ -715,5 +776,5 @@ class ZeroTrustManager:
             await self.cf.delete_dns_record(zone["id"], rid)
         if wanted:
             invalidate_overview(self.tunnel_id)
-            return f"Deleted {len(wanted)} DNS record(s)."
+            return f"Deleted {plural(len(wanted), 'DNS record')}."
         return "No DNS record deleted."

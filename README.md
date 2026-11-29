@@ -61,7 +61,18 @@ Open `http://<your-nas-ip>:8099`. The tabs:
   addresses each one lets in, including those in the Access groups a policy
   points at. Add or remove them here, in the policy or in its group; taking one
   out asks first and names every policy and application it reaches. Other rule
-  types, Exclude and Require are left as they are.
+  types, Exclude and Require are left as they are. One entry per line, with two
+  optional extras that Cloudflare has no field for, so the tool keeps them in
+  `/data/entries.json`:
+
+  ```
+  86.85.224.211                       # Jordy
+  198.51.100.7  until 2026-12-31      # hotel
+  ```
+
+  An entry with an end date is taken out automatically the day after; the
+  change log shows it with *end date* as its source. When you open the page
+  from outside your home network, a button adds the address you are on now.
 - **Backup** — download the whole configuration, or keep copies in `/data`.
   Restoring always shows the difference first.
 - **Changes** — what this tool changed, when, and from which address. Changes
@@ -156,8 +167,8 @@ anything, and logs you in. One tunnel on the account is selected for you.
 ## Backups
 
 A backup holds every ingress rule on the tunnel, all Access applications, the
-reusable policies, the Access groups and the address records of every zone. Three kinds are kept in
-`/data/backups`:
+reusable policies, the Access groups with their notes and end dates, and the
+address records of every zone. Three kinds are kept in `/data/backups`:
 
 - **automatic** — every 24 hours. The schedule looks at how old the newest one
   is rather than sleeping a full day, so a restart never skips or doubles a run.
@@ -167,7 +178,9 @@ reusable policies, the Access groups and the address records of every zone. Thre
 
 Both automatic kinds are on by default; interval, retention and the switches are
 under Settings. Restoring puts routes back and recreates missing applications
-with everything the backup holds, after showing you what would change. DNS
+with everything the backup holds, after showing you what would change. It can
+also put the addresses in Access groups back as they were; a group deleted since
+is not recreated, because no policy would point at the new one. DNS
 records are put back only where they are missing: one that still exists is never
 touched, whatever it points at now.
 

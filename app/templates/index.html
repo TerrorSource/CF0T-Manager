@@ -7,7 +7,7 @@
   {% if tunnel %}Tunnel <strong>{{ tunnel.name }}</strong>
     <span class="badge {{ 'ok' if tunnel.status == 'healthy' else 'warn' }}">{{ tunnel.status }}</span> ·
   {% endif %}
-  <span id="count">{{ rows|length }}</span> of {{ rows|length }} hostname(s)
+  <span id="count">{{ rows|length }}</span> of {{ rows|length }} hostname{{ "s" if rows|length != 1 }}
 </p>
 
 {% if meta.dns_error %}

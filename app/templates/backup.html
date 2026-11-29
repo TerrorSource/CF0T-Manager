@@ -8,7 +8,7 @@
 <div class="panel">
   <div class="panel-head">Export</div>
   <div class="panel-body">
-    <p class="hint" style="margin-top:0">Every ingress rule on the tunnel, all Access applications, the reusable policies and your address records per zone.</p>
+    <p class="hint" style="margin-top:0">Every ingress rule on the tunnel, all Access applications, the reusable policies, the Access groups with their notes and end dates, and your address records per zone.</p>
     <div class="form-actions" style="margin-top:0">
       <a class="btn primary" href="/backup/export">Download now</a>
       <form method="post" action="/backup/create"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn">Store one in /data</button></form>
@@ -78,6 +78,15 @@
       <dd>{{ preview.missing_dns }}</dd>
       <dt>Missing Access apps</dt>
       <dd>{% if preview.missing_apps %}<div class="badges">{% for a in preview.missing_apps %}<span class="badge">{{ a.name }}</span>{% endfor %}</div>{% else %}none{% endif %}</dd>
+      <dt>Access groups that differ</dt>
+      <dd>{% if preview.groups is none %}this backup holds no Access groups
+        {% elif not preview.groups %}none
+        {% else %}{% for g in preview.groups %}<div style="margin-bottom:6px"><strong>{{ g.name }}</strong>
+          {% for x in g.back %}<span class="badge ok" title="comes back">+ {{ x }}</span> {% endfor %}
+          {% for x in g.gone %}<span class="badge warn" title="is taken out">&minus; {{ x }}</span> {% endfor %}
+          {% if g.other %}<span class="hint">and other rules</span>{% endif %}</div>{% endfor %}
+        {% endif %}
+        {% if preview.groups_gone %}<div class="hint">Deleted since, not recreated: {{ preview.groups_gone|join(', ') }}.</div>{% endif %}</dd>
     </dl>
 
     <form method="post" action="/backup/apply" style="margin-top:20px">
@@ -91,6 +100,13 @@
         <input type="checkbox" id="restore_apps" name="restore_apps" value="1">
         <label for="restore_apps">Recreate missing Access apps <span class="hint">(existing apps are left alone)</span></label>
       </div>
+      {% if preview.groups %}
+      <div class="check">
+        <input type="checkbox" id="restore_groups" name="restore_groups" value="1">
+        <label for="restore_groups">Put the email addresses and IP addresses in Access groups back
+          <span class="hint">(every policy that uses those groups changes with them)</span></label>
+      </div>
+      {% endif %}
       <div class="check">
         <input type="checkbox" id="restore_dns" name="restore_dns" value="1">
         <label for="restore_dns">Recreate missing DNS records

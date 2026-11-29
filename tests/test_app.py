@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from app import auth, backups, cf, changelog, services, main
+from app import auth, backups, cf, changelog, entries, services, main
 from app.cf import CloudflareError
 from app.config import settings
 
@@ -22,6 +22,7 @@ STATE = {}
 
 
 def reset_state():
+    entries.store().clear()
     STATE.clear()
     STATE.update({
         "config": {"ingress": [
@@ -1570,3 +1571,132 @@ def test_groups_are_backed_up_and_compared():
     old.pop("access_groups")
     _, notes = drift.compare(old, stored)
     assert any("no groups" in n for n in notes), "an older backup says so instead of guessing"
+
+
+
+# ------------------------------------------------- notes, end dates, my IP ---
+import asyncio
+import datetime as _dt
+
+TODAY = _dt.date.today()
+LATER = (TODAY + _dt.timedelta(days=7)).isoformat()
+
+
+def test_entry_lines_carry_a_date_and_a_note():
+    found, meta, errors = services.parse_entries(
+        f"84.83.54.160  # Jordy\n198.51.100.7, 198.51.100.8 until {LATER}  # hotel Rome\n"
+        "203.0.113.9 UNTIL 2026-13-40", "ip")
+    assert found == ["84.83.54.160/32", "198.51.100.7/32", "198.51.100.8/32"]
+    assert meta["84.83.54.160/32"] == {"note": "Jordy", "until": ""}
+    assert meta["198.51.100.8/32"] == {"note": "hotel Rome", "until": LATER}, "shared by the line"
+    assert errors == ["\u201cUNTIL 2026-13-40\u201d needs a date like until 2026-12-31."]
+    text = services.format_entries(["84.83.54.160/32", "198.51.100.7/32"], meta, "ip")
+    assert text == f"84.83.54.160/32  # Jordy\n198.51.100.7/32  until {LATER}  # hotel Rome"
+    assert services.parse_entries(text, "ip")[1] == {k: meta[k] for k in
+                                                     ("84.83.54.160/32", "198.51.100.7/32")}
+
+
+def test_a_note_alone_is_kept_here_and_not_sent_to_cloudflare():
+    reset_state()
+    login()
+    before = copy.deepcopy(STATE["groups"])
+    r = post(tc, "/group", data={"id": "grp1", "policy": "pol4", "emails": "",
+                                 "ips": "84.83.54.160/32  # Jordy thuis\n2001:db8:7304::/64"},
+             follow_redirects=False)
+    assert "notes+and+end+dates+saved" in r.headers["location"]
+    assert STATE["groups"] == before, "nothing to tell Cloudflare"
+    assert "84.83.54.160/32  # Jordy thuis" in tc.get("/policy?id=pol4").text
+    assert "84.83.54.160/32 (Jordy thuis)" in tc.get("/policies").text
+
+
+def test_an_end_date_is_logged_and_carried_out():
+    reset_state()
+    login()
+    (settings.data_dir / changelog.FILE).unlink(missing_ok=True)
+    r = post(tc, "/group", data={"id": "grp1", "policy": "pol4", "emails": "",
+                                 "ips": f"84.83.54.160/32\n2001:db8:7304::/64\n"
+                                        f"198.51.100.7 until {LATER}  # hotel"},
+             follow_redirects=False)
+    assert "err=" not in r.headers["location"], r.headers["location"]
+    assert changelog.entries()[0]["detail"] == f"added 198.51.100.7/32 until {LATER}"
+
+    main.reset_client()
+    asyncio.run(main.expire_entries(_dt.date.fromisoformat(LATER)))
+    assert any(i["ip"]["ip"] == "198.51.100.7/32" for i in _group("grp1")["include"]), \
+        "still in on its last day"
+    asyncio.run(main.expire_entries(_dt.date.fromisoformat(LATER) + _dt.timedelta(days=1)))
+    main.reset_client()
+    assert [r["ip"]["ip"] for r in _group("grp1")["include"]] == \
+        ["84.83.54.160/32", "2001:db8:7304::/64"]
+    assert _group("grp1")["name"] == "IP Books", "the rest of the group is kept"
+    entry = changelog.entries()[0]
+    assert entry["action"] == "group edited" and entry["from"] == "end date"
+    assert entry["detail"] == "end date passed: removed 198.51.100.7/32"
+    assert entries.get("group:grp1") == {}
+
+
+def test_end_dates_that_cannot_be_used():
+    reset_state()
+    login()
+    yesterday = (TODAY - _dt.timedelta(days=1)).isoformat()
+    r = post(tc, "/group", data={"id": "grp1", "policy": "pol4", "emails": "",
+                                 "ips": f"84.83.54.160/32 until {yesterday}"})
+    assert f"{yesterday} has already passed" in r.text
+
+    # The last entry cannot go, since a group needs a rule: say so once, keep it.
+    (settings.data_dir / changelog.FILE).unlink(missing_ok=True)
+    _group("grp1")["include"] = [{"ip": {"ip": "84.83.54.160/32"}}]
+    entries.put("group:grp1", {"84.83.54.160/32": {"until": yesterday}})
+    main.reset_client()
+    asyncio.run(main.expire_entries())
+    asyncio.run(main.expire_entries())
+    main.reset_client()
+    assert _group("grp1")["include"] == [{"ip": {"ip": "84.83.54.160/32"}}]
+    assert len(changelog.entries()) == 1 and "only entry left" in changelog.entries()[0]["detail"]
+    # ...and the passed date does not block saving the form as it stands.
+    r = post(tc, "/group", data={"id": "grp1", "policy": "pol4", "emails": "",
+                                 "ips": f"84.83.54.160/32 until {yesterday}\n198.51.100.30"},
+             follow_redirects=False)
+    assert "err=" not in r.headers["location"], r.text
+
+
+def test_my_ip_is_offered_only_when_cloudflare_could_see_it():
+    reset_state()
+    # A documentation range like 198.51.100.0/24 is not public either, hence 1.1.1.1.
+    away = TestClient(main.app, client=("1.1.1.1", 50000))
+    login(away)
+    page = away.get("/policy?id=pol4").text
+    assert 'data-add-ip="1.1.1.1"' in page
+    home = TestClient(main.app, client=("84.83.54.160", 50000))
+    login(home)
+    assert "Your IP address right now" in home.get("/policy?id=pol4").text
+    lan = TestClient(main.app, client=("192.168.1.20", 50000))
+    login(lan)
+    assert 'data-add-ip="' not in lan.get("/policy?id=pol4").text, "a LAN address never matches"
+
+
+def test_groups_can_be_put_back_from_a_backup():
+    _fresh_backup_and_log()
+    entries.put("group:grp1", {"84.83.54.160/32": {"note": "Jordy"}})
+    post(tc, "/backup/create", follow_redirects=False)
+    stored = backups.listing()[0]["name"]
+    assert backups.read(stored)["entry_notes"] == {"group:grp1": {"84.83.54.160/32": {"note": "Jordy"}}}
+
+    _group("grp1")["include"] = [{"ip": {"ip": "84.83.54.160/32"}}, {"ip": {"ip": "192.0.2.50/32"}}]
+    entries.put("group:grp1", {})
+    preview = post(tc, "/backup/stored", data={"name": stored}).text
+    assert "+ 2001:db8:7304::/64" in preview and "&minus; 192.0.2.50/32" in preview
+    assert "Friends" not in preview.split("Access groups that differ")[1].split("</dd>")[0]
+    assert 'name="restore_groups"' in preview
+    token = preview.split('name="token" value="')[1].split('"')[0]
+
+    r = post(tc, "/backup/apply", data={"token": token, "restore_groups": "1"},
+             follow_redirects=False)
+    assert "err=" not in r.headers["location"], r.headers["location"]
+    assert "put+back+1+Access+group" in r.headers["location"]
+    assert _group("grp1")["include"] == [{"ip": {"ip": "84.83.54.160/32"}},
+                                        {"ip": {"ip": "2001:db8:7304::/64"}}]
+    assert _group("grp2")["name"] == "Friends", "an unchanged group is left alone"
+    assert entries.get("group:grp1") == {"84.83.54.160/32": {"note": "Jordy"}}
+    assert [e["action"] for e in changelog.entries()[:2]] == ["restored", "group edited"]
+    assert changelog.entries()[1]["target"] == "IP Books"
