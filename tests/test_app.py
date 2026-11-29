@@ -1,5 +1,5 @@
 """Smoke/unit tests against a fake Cloudflare API (httpx MockTransport)."""
-import io, json, os, sys
+import copy, io, json, os, sys
 
 os.environ.setdefault("TESTDATA", "/tmp/cfzt-test-data")
 os.environ.update({
@@ -47,6 +47,16 @@ def reset_state():
                                    {"type": "public", "uri": "calibre.makooy.nl"}]}],
         "dns": [{"id": "dns1", "type": "CNAME", "name": "sonarr.makooy.nl",
                  "content": f"{TUNNEL}.cfargotunnel.com", "proxied": True}],
+        "policies": [{"id": "pol1", "name": "GoogleIDP-Marc-Policy", "decision": "allow",
+                      "include": [{"email": {"email": "Marc@Example.com"}},
+                                  {"email_domain": {"domain": "makooy.nl"}}],
+                      "exclude": [], "require": [{"login_method": {"id": "idp-google"}}],
+                      "session_duration": "24h", "reusable": True, "app_count": 1,
+                      "created_at": "2026-01-01T00:00:00Z"},
+                     {"id": "pol2", "name": "Everyone-Policy", "decision": "allow",
+                      "include": [{"everyone": {}}]},
+                     {"id": "pol3", "name": "IP-Home-Policy", "decision": "bypass",
+                      "include": [{"ip": {"ip": "203.0.113.4"}}]}],
     })
 
 
@@ -104,8 +114,20 @@ def handler(request: httpx.Request) -> httpx.Response:
                    {"id": "idp-otp", "name": "", "type": "onetimepin"}]
                   if page == "1" else [])
     if path.endswith("/access/policies"):
-        return ok([{"id": "pol1", "name": "GoogleIDP-Marc-Policy", "decision": "allow"},
-                   {"id": "pol2", "name": "Everyone-Policy", "decision": "allow"}] if page == "1" else [])
+        return ok(STATE["policies"] if page == "1" else [])
+    if "/access/policies/" in path:
+        pid = path.rsplit("/", 1)[-1]
+        found = [p for p in STATE["policies"] if p["id"] == pid]
+        if not found:
+            return httpx.Response(404, json={"success": False, "result": None, "errors": [
+                {"code": 12130, "message": "access.api.error.not_found"}]})
+        if method == "PUT":
+            for field in ("id", "created_at", "updated_at", "app_count", "reusable"):
+                assert field not in body, f"{field} is read-only and must not be sent back"
+            # Cloudflare replaces the whole policy: whatever is not sent is lost.
+            STATE["policies"][STATE["policies"].index(found[0])] = {"id": pid, **body}
+            return ok({"id": pid, **body})
+        return ok(found[0])
     if path == "/client/v4/zones":
         return ok([{"id": "zone1", "name": "makooy.nl"}] if page == "1" else [])
     if path.endswith("/dns_records") and method == "GET":
@@ -1323,3 +1345,100 @@ def test_work_that_stopped_halfway_is_still_logged():
     assert "already has a DNS record" in r.text
     newest = changelog.entries()[0]
     assert newest["target"] == "taken.makooy.nl" and "left for you to decide" in newest["detail"]
+
+
+
+# --------------------------------------------------------------- policies ---
+def _policy(pid):
+    return next(p for p in STATE["policies"] if p["id"] == pid)
+
+
+def test_adding_emails_and_ips_to_a_policy_keeps_everything_else():
+    reset_state()
+    login()
+    (settings.data_dir / changelog.FILE).unlink(missing_ok=True)
+    assert "Marc@Example.com" in tc.get("/policy?id=pol1").text
+    r = post(tc, "/policy", data={
+        "id": "pol1",
+        "emails": "Marc@Example.com\nnew.person@example.org, new.person@example.org",
+        "ips": "198.51.100.7\n2001:db8::/48",
+    }, follow_redirects=False)
+    assert r.status_code == 303 and "err=" not in r.headers["location"], r.headers["location"]
+
+    policy = _policy("pol1")
+    assert policy["include"] == [
+        {"email_domain": {"domain": "makooy.nl"}},
+        {"email": {"email": "Marc@Example.com"}},   # existing entry keeps its spelling
+        {"email": {"email": "new.person@example.org"}},
+        {"ip": {"ip": "198.51.100.7/32"}},
+        {"ip": {"ip": "2001:db8::/48"}},
+    ]
+    assert policy["require"] == [{"login_method": {"id": "idp-google"}}], "a PUT replaces all"
+    assert policy["session_duration"] == "24h" and policy["decision"] == "allow"
+    entry = changelog.entries()[0]
+    assert entry["action"] == "policy edited" and entry["target"] == "GoogleIDP-Marc-Policy"
+    assert "new.person@example.org" in entry["detail"] and "Marc@" not in entry["detail"]
+
+
+def test_a_range_with_host_bits_is_refused_not_widened():
+    """192.168.1.10/24 rounded down would let in 254 other addresses."""
+    reset_state()
+    login()
+    before = copy.deepcopy(_policy("pol1"))
+    r = post(tc, "/policy", data={"id": "pol1", "emails": "Marc@Example.com",
+                                  "ips": "192.168.1.10/24\nnot-an-ip"})
+    assert "did you mean 192.168.1.0/24" in r.text and "not-an-ip is not an IP" in r.text
+    assert "192.168.1.10/24" in r.text, "what was typed is kept"
+    assert _policy("pol1") == before, "nothing was written"
+    r = post(tc, "/policy", data={"id": "pol1", "emails": "nope", "ips": ""})
+    assert "nope is not an email address" in r.text and _policy("pol1") == before
+
+
+def test_taking_an_entry_out_asks_first():
+    reset_state()
+    login()
+    data = {"id": "pol3", "emails": "", "ips": "198.51.100.9"}
+    r = post(tc, "/policy", data=data, follow_redirects=False)
+    assert r.status_code == 200 and "Are you sure" in r.text and "203.0.113.4" in r.text
+    assert _policy("pol3")["include"] == [{"ip": {"ip": "203.0.113.4"}}], "not yet"
+
+    r = post(tc, "/policy", data={**data, "confirmed": "1"}, follow_redirects=False)
+    assert r.status_code == 303
+    assert _policy("pol3")["include"] == [{"ip": {"ip": "198.51.100.9/32"}}]
+
+
+def test_policy_edits_that_cannot_work_are_refused():
+    reset_state()
+    login()
+    before = copy.deepcopy(STATE["policies"])
+    r = post(tc, "/policy", data={"id": "pol3", "emails": "someone@example.org",
+                                  "ips": "203.0.113.4"})
+    assert "cannot know their email address" in r.text, "bypass has no identity"
+    r = post(tc, "/policy", data={"id": "pol3", "emails": "", "ips": "", "confirmed": "1"})
+    assert "needs at least one rule" in r.text
+    r = post(tc, "/policy", data={"id": "../../zones", "emails": "", "ips": ""},
+             follow_redirects=False)
+    assert "err=" in r.headers["location"]
+    assert STATE["policies"] == before
+    # The existing IP written as Cloudflare has it is not a change.
+    r = post(tc, "/policy", data={"id": "pol3", "emails": "", "ips": "203.0.113.4/32"},
+             follow_redirects=False)
+    assert "Nothing+changed" in r.headers["location"]
+
+
+def test_policy_edits_count_as_ours_in_drift():
+    _fresh_backup_and_log()
+    post(tc, "/policy", data={"id": "pol2", "emails": "a@example.org", "ips": ""})
+    _policy("pol1")["decision"] = "block"   # behind the tool's back
+    outside, through = tc.get("/drift").text.split("Made through this tool")
+    assert "GoogleIDP-Marc-Policy" in outside and "Everyone-Policy" not in outside
+    assert "Everyone-Policy" in through
+
+
+def test_policy_pages_list_and_link():
+    reset_state()
+    login()
+    page = tc.get("/policies").text
+    assert "IP-Home-Policy" in page and "203.0.113.4" in page and "email domain makooy.nl" in page
+    assert "Sonarr" in page, "shows which applications use a policy"
+    assert 'href="/policy?id=pol1"' in tc.get("/").text, "the overview badge links to it"

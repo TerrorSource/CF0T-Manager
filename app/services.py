@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -138,6 +140,75 @@ class ServiceRow:
 SELF_HOSTED = "self_hosted"
 ONE_TIME_PIN = "onetimepin"
 BYPASS = "bypass"
+
+
+# Fields a reusable policy returns but that are not part of what a PUT sets.
+READ_ONLY_POLICY_FIELDS = ("id", "uid", "created_at", "updated_at", "app_count", "reusable")
+EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+def policy_entries(policy: dict) -> tuple[list[str], list[str], list[dict]]:
+    """(emails, IP ranges, every other include rule) of a policy."""
+    emails, ips, others = [], [], []
+    for rule in policy.get("include") or []:
+        if isinstance(rule, dict) and isinstance(rule.get("email"), dict):
+            emails.append(rule["email"].get("email") or "")
+        elif isinstance(rule, dict) and isinstance(rule.get("ip"), dict):
+            ips.append(rule["ip"].get("ip") or "")
+        else:
+            others.append(rule)
+    return emails, ips, others
+
+
+def normalize_ip(value: str) -> str:
+    """'1.2.3.4' -> '1.2.3.4/32'. Raises ValueError with a readable message."""
+    try:
+        return str(ipaddress.ip_network(value.strip(), strict=True))
+    except ValueError:
+        try:
+            wider = ipaddress.ip_network(value.strip(), strict=False)
+        except ValueError:
+            raise ValueError(f"{value} is not an IP address or range.") from None
+        # Rounding down silently would let in the whole range, so ask instead.
+        raise ValueError(f"{value} is not the start of a range: did you mean {wider}, "
+                         f"or {value.split('/')[0]} on its own?") from None
+
+
+def parse_entries(text: str, kind: str) -> tuple[list[str], list[str]]:
+    """One entry per line (commas and spaces work too). Returns (entries, errors)."""
+    out, errors = [], []
+    for raw in re.split(r"[\s,;]+", text or ""):
+        if not raw:
+            continue
+        if kind == "email":
+            value = raw.lower()
+            if not EMAIL.fullmatch(value):
+                errors.append(f"{raw} is not an email address.")
+                continue
+        else:
+            try:
+                value = normalize_ip(raw)
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
+        if value not in out:
+            out.append(value)
+    return out, errors
+
+
+def describe_rule(rule: Any) -> str:
+    """'{"email_domain": {"domain": "x.nl"}}' -> 'email domain x.nl'."""
+    if not isinstance(rule, dict) or not rule:
+        return "unreadable rule"
+    kind, value = next(iter(rule.items()))
+    detail = ""
+    if isinstance(value, dict):
+        detail = next((str(v) for v in value.values() if isinstance(v, (str, int))), "")
+    return f"{kind.replace('_', ' ')} {detail}".strip()
+
+
+def build_include(others: list[dict], emails: list[str], ips: list[str]) -> list[dict]:
+    return [*others, *({"email": {"email": e}} for e in emails), *({"ip": {"ip": i}} for i in ips)]
 
 
 def is_bypass(policy: dict) -> bool:

@@ -122,7 +122,7 @@ input[type=text], input[type=password], input[type=number], input[type=search], 
   width: 100%; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border);
   background: var(--bg); color: var(--text); font-size: 14px; font-family: inherit;
 }
-input:focus, select:focus { outline: none; border-color: var(--accent-2); }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent-2); }
 select[multiple] { min-height: 130px; padding: 6px; }
 .field { margin-bottom: 16px; }
 .grid { display: grid; gap: 16px; }

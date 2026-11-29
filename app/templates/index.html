@@ -87,7 +87,7 @@
         <td>
           {% if row.policies %}
             <div class="badges">
-            {% for p in row.policies %}<span class="badge {{ 'warn' if p.decision == 'bypass' }}"{% if p.decision %} title="Decision: {{ p.decision|replace('_', ' ') }}"{% endif %}>{{ p.name }}{% if p.decision and p.decision != 'allow' %} · {{ p.decision|replace('_', ' ') }}{% endif %}</span>{% endfor %}
+            {% for p in row.policies %}{% set tag = 'a' if p.id in row.reusable else 'span' %}<{{ tag }} class="badge {{ 'warn' if p.decision == 'bypass' }}"{% if tag == 'a' %} href="/policy?id={{ p.id }}"{% endif %}{% if p.decision %} title="Decision: {{ p.decision|replace('_', ' ') }}"{% endif %}>{{ p.name }}{% if p.decision and p.decision != 'allow' %} · {{ p.decision|replace('_', ' ') }}{% endif %}</{{ tag }}>{% endfor %}
             </div>
           {% else %}<span class="badge warn">no policy</span>{% endif %}
         </td>

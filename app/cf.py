@@ -137,6 +137,14 @@ class CloudflareClient:
     async def list_policies(self) -> list[dict]:
         return await self._paginated(f"/accounts/{self.account_id}/access/policies")
 
+    async def get_policy(self, policy_id: str) -> dict:
+        return await self._request("GET", f"/accounts/{self.account_id}/access/policies/{policy_id}")
+
+    async def update_policy(self, policy_id: str, payload: dict) -> dict:
+        return await self._request(
+            "PUT", f"/accounts/{self.account_id}/access/policies/{policy_id}", json=payload
+        )
+
     # ---------- dns ----------
     async def list_zones(self) -> list[dict]:
         return await self._paginated("/zones", {"account.id": self.account_id, "status": "active"})

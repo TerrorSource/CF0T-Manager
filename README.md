@@ -38,7 +38,7 @@ and the new value and decide yourself.
 
 ## The page
 
-Open `http://<your-nas-ip>:8099`. Four tabs:
+Open `http://<your-nas-ip>:8099`. The tabs:
 
 - **Applications** — every hostname on the tunnel, with its origin, Access app,
   policies and DNS status. Search filters as you type, and the buttons above the
@@ -57,6 +57,10 @@ Open `http://<your-nas-ip>:8099`. Four tabs:
   as protocol/host/port, which login methods may be used, and the advanced
   origin options cloudflared supports: `noTLSVerify` for a self-signed origin
   like Proxmox, HTTP/2, host header, connect timeout.
+- **Policies** — your reusable policies, with the email addresses and IP
+  addresses each one lets in. Add or remove them here; taking one out asks first,
+  because the change reaches every application that uses the policy. Other rule
+  types, Exclude and Require are left as they are.
 - **Backup** — download the whole configuration, or keep copies in `/data`.
   Restoring always shows the difference first.
 - **Changes** — what this tool changed, when, and from which address. Changes

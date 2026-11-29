@@ -7,6 +7,7 @@ import json
 import asyncio
 import hmac
 import logging
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -1068,6 +1069,130 @@ async def routes_move(request: Request, hostname: str = Form(""), path: str = Fo
 
     changelog.record("reordered", hostname + path, f"moved {direction}", client_ip(request))
     return redirect("/routes", ok=f"Moved {hostname}{path} {direction}.")
+
+
+# ------------------------------------------------------------- policies ---
+# Cloudflare ids are hex or UUIDs; anything else must not reach the API path.
+POLICY_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
+
+
+def policy_users(apps: list[dict], policy_id: str) -> list[str]:
+    return sorted(a.get("name") or a.get("domain") or "unnamed" for a in apps
+                  if any(p.get("id") == policy_id for p in a.get("policies") or []))
+
+
+def _same_ip(value: str) -> str:
+    """An entry already in the policy, in the form new input is compared in."""
+    try:
+        return services.normalize_ip(value)
+    except ValueError:
+        return value
+
+
+@app.get("/policies", response_class=HTMLResponse)
+async def policies_page(request: Request):
+    try:
+        policies, apps = await asyncio.gather(client().list_policies(),
+                                              client().list_access_apps())
+    except CloudflareError as exc:
+        return render(request, "policies.html", rows=[], err_msg=str(exc))
+    rows = []
+    for policy in sorted(policies, key=lambda p: (p.get("name") or "").lower()):
+        emails, ips, others = services.policy_entries(policy)
+        rows.append({"policy": policy, "emails": emails, "ips": ips,
+                     "others": [services.describe_rule(r) for r in others],
+                     "apps": policy_users(apps, policy.get("id") or "")})
+    return render(request, "policies.html", rows=rows)
+
+
+async def render_policy_form(request: Request, policy_id: str, emails: str | None = None,
+                             ips: str | None = None, err_msg: str = "") -> Response:
+    if not POLICY_ID.fullmatch(policy_id or ""):
+        return redirect("/policies", err="Unknown policy.")
+    try:
+        policy, apps = await asyncio.gather(client().get_policy(policy_id),
+                                            client().list_access_apps())
+    except CloudflareError as exc:
+        return redirect("/policies", err=str(exc))
+    current_emails, current_ips, others = services.policy_entries(policy)
+    ctx = {"err_msg": err_msg} if err_msg else {}
+    return render(request, "policy.html", policy=policy,
+                  others=[services.describe_rule(r) for r in others],
+                  emails="\n".join(current_emails) if emails is None else emails,
+                  ips="\n".join(current_ips) if ips is None else ips,
+                  apps=policy_users(apps, policy_id), **ctx)
+
+
+@app.get("/policy", response_class=HTMLResponse)
+async def policy_form(request: Request):
+    return await render_policy_form(request, request.query_params.get("id", ""))
+
+
+@app.post("/policy")
+async def policy_save(request: Request):
+    form = await request.form()
+    policy_id = str(form.get("id") or "")
+    typed_emails, typed_ips = str(form.get("emails") or ""), str(form.get("ips") or "")
+
+    def again(message: str):
+        # Back to the form with what was typed, rather than losing it to a redirect.
+        return render_policy_form(request, policy_id, typed_emails, typed_ips, message)
+
+    if not POLICY_ID.fullmatch(policy_id):
+        return redirect("/policies", err="Unknown policy.")
+    try:
+        policy, apps = await asyncio.gather(client().get_policy(policy_id),
+                                            client().list_access_apps())
+    except CloudflareError as exc:
+        return redirect("/policies", err=str(exc))
+
+    emails, email_errors = services.parse_entries(typed_emails, "email")
+    ips, ip_errors = services.parse_entries(typed_ips, "ip")
+    if email_errors or ip_errors:
+        return await again(" ".join(email_errors + ip_errors))
+
+    old_emails, old_ips, others = services.policy_entries(policy)
+    # Entries that were already there keep the exact spelling Cloudflare has.
+    kept_emails = {e.lower(): e for e in old_emails}
+    kept_ips = {_same_ip(i): i for i in old_ips}
+    added = ([e for e in emails if e not in kept_emails]
+             + [i for i in ips if i not in kept_ips])
+    removed = ([e for e in old_emails if e.lower() not in emails]
+               + [i for i in old_ips if _same_ip(i) not in ips])
+    name = policy.get("name") or policy_id
+    back = f"/policy?id={policy_id}"
+
+    if not added and not removed:
+        return redirect(back, ok="Nothing changed.")
+    if services.is_bypass(policy) and any(e not in kept_emails for e in emails):
+        return await again("A bypass policy lets people in without logging in, so it cannot "
+                           "know their email address. Put email addresses in an Allow "
+                           "policy; IP addresses work here.")
+    include = services.build_include(others, [kept_emails.get(e, e) for e in emails],
+                                     [kept_ips.get(i, i) for i in ips])
+    if not include:
+        return await again("A policy needs at least one rule. Leave one entry in, or "
+                           "remove the policy from its applications in Cloudflare.")
+    if removed and not form.get("confirmed"):
+        users = policy_users(apps, policy_id)
+        return confirmation_page(request, "/policy", form, [
+            f"Taken out of \u201c{name}\u201d: {', '.join(removed)}.",
+            ("This policy is used by " + ", ".join(users) + ", so this changes who gets "
+             "into all of them.") if users else "No application uses this policy right now.",
+        ])
+
+    payload = {k: v for k, v in policy.items() if k not in services.READ_ONLY_POLICY_FIELDS}
+    payload["include"] = include
+    try:
+        await client().update_policy(policy_id, payload)
+    except CloudflareError as exc:
+        return await again(str(exc))
+    services.invalidate_overview()
+
+    parts = ([f"added {', '.join(added)}"] if added else []) + \
+            ([f"removed {', '.join(removed)}"] if removed else [])
+    changelog.record("policy edited", name, "; ".join(parts), client_ip(request))
+    return redirect(back, ok=f"{name}: " + "; ".join(parts) + ".")
 
 
 @app.get("/changes", response_class=HTMLResponse)

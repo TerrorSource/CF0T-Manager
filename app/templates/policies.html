@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% set wide_page = true %}
+{% set active_page = 'policies' %}
+{% block content %}
+<h1>Policies</h1>
+<p class="sub">Your reusable policies. Open one to add or remove email addresses and IP
+addresses. A change applies to every application that uses the policy.</p>
+
+<div class="panel">
+  {% if rows %}
+  <div class="table-wrap">
+  <table>
+    <thead>
+      <tr><th>Policy</th><th>Decision</th><th>Email addresses</th><th>IP addresses</th>
+          <th>Other rules</th><th>Used by</th><th class="actions"></th></tr>
+    </thead>
+    <tbody>
+    {% for row in rows %}
+      <tr>
+        <td>{{ row.policy.name }}</td>
+        <td><span class="badge {{ 'warn' if row.policy.decision == 'bypass' }}">{{ (row.policy.decision or '—')|replace('_', ' ') }}</span></td>
+        <td class="hint">{{ row.emails|join(', ') or '—' }}</td>
+        <td class="hint mono">{{ row.ips|join(', ') or '—' }}</td>
+        <td class="hint">{{ row.others|join(', ') or '—' }}</td>
+        <td class="hint">{{ row.apps|join(', ') or 'nothing' }}</td>
+        <td class="actions"><a class="btn small" href="/policy?id={{ row.policy.id }}">Edit</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <div class="empty">No reusable policies found.</div>
+  {% endif %}
+</div>
+{% endblock %}

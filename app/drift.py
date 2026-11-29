@@ -282,6 +282,8 @@ def _mentions(text: str, hostname: str) -> bool:
 def _explains(entry: dict, difference: dict) -> bool:
     if difference["order"]:
         return entry.get("action") == "reordered"
+    if difference["kind"] == "policy":
+        return entry.get("action") == "policy edited" and entry.get("target") == difference["name"]
     text = f"{entry.get('target') or ''} {entry.get('detail') or ''}"
     return any(_mentions(text, host) for host in difference["hostnames"])
 

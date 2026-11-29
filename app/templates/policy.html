@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% set active_page = 'policies' %}
+{% block content %}
+<h1>{{ policy.name }}</h1>
+<p class="sub">
+  <span class="badge {{ 'warn' if policy.decision == 'bypass' }}">{{ (policy.decision or 'no decision')|replace('_', ' ') }}</span>
+  {% if policy.decision == 'bypass' %}Whoever matches gets in without logging in.{% endif %}
+  Used by {{ apps|join(', ') if apps else 'no application' }}.
+</p>
+
+<form method="post" action="/policy">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="id" value="{{ policy.id }}">
+  <div class="panel">
+    <div class="panel-head">Include</div>
+    <div class="panel-body">
+      <div class="grid c2">
+        <div class="field">
+          <label for="emails">Email addresses, one per line</label>
+          <textarea id="emails" name="emails" rows="8" spellcheck="false">{{ emails }}</textarea>
+          {% if policy.decision == 'bypass' %}
+          <div class="hint">A bypass policy cannot know who someone is, so new email
+            addresses are refused here. Use an Allow policy for those.</div>
+          {% endif %}
+        </div>
+        <div class="field">
+          <label for="ips">IP addresses or ranges, one per line</label>
+          <textarea id="ips" name="ips" rows="8" spellcheck="false" class="mono">{{ ips }}</textarea>
+          <div class="hint">A single address like <span class="mono">203.0.113.4</span> or a
+            range like <span class="mono">203.0.113.0/24</span>.</div>
+        </div>
+      </div>
+      {% if others %}
+      <p class="hint">Also in Include, left as it is: {{ others|join(', ') }}.</p>
+      {% endif %}
+      <p class="hint">Any of these is enough to match. Exclude and Require rules, and every
+        other setting of the policy, are not touched.</p>
+      <div class="form-actions">
+        <button class="btn primary" type="submit">Save</button>
+        <a class="btn" href="/policies">Back to policies</a>
+      </div>
+    </div>
+  </div>
+</form>
+{% endblock %}

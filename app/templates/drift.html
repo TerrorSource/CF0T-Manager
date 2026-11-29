@@ -70,10 +70,9 @@ of that backup. Pick an older one to look further back.</p>
   {% endif %}
 </div>
 
-<p class="hint" style="margin-top:16px">A difference counts as made here when the change log has an entry for that
-hostname since the backup was taken. If the dashboard changed the same hostname as well, it
-still ends up in the second list. Policies are never changed by this tool, so those are always
-in the first.</p>
+<p class="hint" style="margin-top:16px">A difference counts as made here when the change log has
+an entry for that hostname, or for that policy, since the backup was taken. If the dashboard
+changed the same one as well, it still ends up in the second list.</p>
 {% endif %}
 {% endif %}
 {% endblock %}
