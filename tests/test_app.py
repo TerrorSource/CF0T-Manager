@@ -1522,8 +1522,13 @@ def test_taking_an_entry_out_of_a_shared_group_names_every_policy():
     assert "Friends-Policy" in r.text and "Friends-Weekend-Policy" in r.text
     assert _group("grp2")["include"][0] == {"email": {"email": "friend@example.org"}}, "not yet"
 
+    assert "the policies \u201cFriends-Policy\u201d, \u201cFriends-Weekend-Policy\u201d" in r.text
+
     r = post(tc, "/group", data={**data, "confirmed": "1"}, follow_redirects=False)
     assert r.status_code == 303
+    one = post(tc, "/group", data={"id": "grp1", "policy": "pol4", "emails": "",
+                                   "ips": "84.83.54.160/32"}, follow_redirects=False)
+    assert "in the policy \u201cIP-Books-Policy\u201d." in one.text, "one policy, singular"
     group = _group("grp2")
     assert group["include"] == [{"email_domain": {"domain": "family.nl"}}]
     assert group["exclude"] == [{"ip": {"ip": "192.0.2.1/32"}}]

@@ -1238,8 +1238,9 @@ async def policy_save(request: Request):
         users = policy_users(apps, policy_id)
         return confirmation_page(request, "/policy", form, [
             f"Taken out of \u201c{name}\u201d: {', '.join(plan['removed'])}.",
-            ("This policy is used by " + ", ".join(users) + ", so this changes who gets "
-             "into all of them.") if users else "No application uses this policy right now.",
+            (f"This policy is used by {', '.join(users)}, so this changes who gets into "
+             f"{'it' if len(users) == 1 else 'all of them'}.")
+            if users else "No application uses this policy right now.",
         ])
 
     payload = {k: v for k, v in policy.items() if k not in services.READ_ONLY_POLICY_FIELDS}
@@ -1288,11 +1289,17 @@ async def group_save(request: Request):
         return await again("A group needs at least one rule. Leave one entry in.")
     if plan["removed"] and not form.get("confirmed"):
         reached = sorted({a for p in using for a in policy_users(apps, p.get("id") or "")})
+        names = [f"\u201c{p.get('name') or 'unnamed'}\u201d" for p in using]
+        if len(using) == 1:
+            reach = f"The group is in the policy {names[0]}" + (
+                f", which protects {', '.join(reached)}." if reached else ".")
+        else:
+            reach = f"The group is in the policies {', '.join(names)}" + (
+                f", which protect {', '.join(reached)}" if reached else "") + \
+                ". All of them change."
         return confirmation_page(request, "/group", form, [
             f"Taken out of the group \u201c{name}\u201d: {', '.join(plan['removed'])}.",
-            ("The group is in the policies " + ", ".join(p.get("name") or "unnamed" for p in using)
-             + (", which protect " + ", ".join(reached) if reached else "")
-             + ". All of them change.") if using else "No policy uses this group right now.",
+            reach if using else "No policy uses this group right now.",
         ])
 
     payload = {k: v for k, v in group.items() if k not in services.READ_ONLY_GROUP_FIELDS}
