@@ -1,5 +1,20 @@
 {% extends "base.html" %}
 {% set active_page = 'policies' %}
+{% macro lists(emails, ips, bypass_note) %}
+      <div class="grid c2">
+        <div class="field">
+          <label>Email addresses, one per line
+            <textarea name="emails" rows="8" spellcheck="false">{{ emails }}</textarea></label>
+          {% if bypass_note %}<div class="hint">{{ bypass_note }}</div>{% endif %}
+        </div>
+        <div class="field">
+          <label>IP addresses or ranges, one per line
+            <textarea name="ips" rows="8" spellcheck="false" class="mono">{{ ips }}</textarea></label>
+          <div class="hint">A single address like <span class="mono">203.0.113.4</span> or a
+            range like <span class="mono">203.0.113.0/24</span>.</div>
+        </div>
+      </div>
+{% endmacro %}
 {% block content %}
 <h1>{{ policy.name }}</h1>
 <p class="sub">
@@ -7,29 +22,37 @@
   {% if policy.decision == 'bypass' %}Whoever matches gets in without logging in.{% endif %}
   Used by {{ apps|join(', ') if apps else 'no application' }}.
 </p>
+{% set bypass_note = "A bypass policy cannot know who someone is, so new email addresses are refused here." if policy.decision == 'bypass' else "" %}
+
+{% for item in groups %}
+<form method="post" action="/group" style="margin-bottom:18px">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="id" value="{{ item.group.id }}">
+  <input type="hidden" name="policy" value="{{ policy.id }}">
+  <div class="panel">
+    <div class="panel-head">Group: {{ item.group.name }}
+      {% if item.shared_with %}<span class="badge warn" style="margin-left:8px">also in {{ item.shared_with|join(', ') }}</span>{% endif %}
+    </div>
+    <div class="panel-body">
+      {{ lists(item.emails, item.ips, bypass_note) }}
+      {% if item.others %}<p class="hint">Also in this group, left as it is: {% for r in item.others %}{{ describe(r) }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
+      <p class="hint">This policy lets in whoever is in the group.{% if item.shared_with %} A change here applies to every policy that uses the group.{% endif %}</p>
+      <div class="form-actions">
+        <button class="btn primary" type="submit">Save group</button>
+      </div>
+    </div>
+  </div>
+</form>
+{% endfor %}
 
 <form method="post" action="/policy">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="id" value="{{ policy.id }}">
   <div class="panel">
-    <div class="panel-head">Include</div>
+    <div class="panel-head">{{ 'Directly in this policy' if groups else 'Include' }}</div>
     <div class="panel-body">
-      <div class="grid c2">
-        <div class="field">
-          <label for="emails">Email addresses, one per line</label>
-          <textarea id="emails" name="emails" rows="8" spellcheck="false">{{ emails }}</textarea>
-          {% if policy.decision == 'bypass' %}
-          <div class="hint">A bypass policy cannot know who someone is, so new email
-            addresses are refused here. Use an Allow policy for those.</div>
-          {% endif %}
-        </div>
-        <div class="field">
-          <label for="ips">IP addresses or ranges, one per line</label>
-          <textarea id="ips" name="ips" rows="8" spellcheck="false" class="mono">{{ ips }}</textarea>
-          <div class="hint">A single address like <span class="mono">203.0.113.4</span> or a
-            range like <span class="mono">203.0.113.0/24</span>.</div>
-        </div>
-      </div>
+      {% if groups %}<p class="hint" style="margin-top:0">Entries here belong to this policy alone, not to a group.</p>{% endif %}
+      {{ lists(emails, ips, bypass_note) }}
       {% if others %}
       <p class="hint">Also in Include, left as it is: {{ others|join(', ') }}.</p>
       {% endif %}

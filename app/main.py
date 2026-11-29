@@ -52,8 +52,13 @@ async def collect_backup(reason: str) -> dict:
     except CloudflareError as exc:
         logger.warning("backup without DNS records: %s", exc)
         dns = []
+    try:
+        groups = await client().list_groups()
+    except CloudflareError as exc:
+        logger.warning("backup without Access groups: %s", exc)
+        groups = None
     return backups.build_payload(mgr.tunnel_id, tunnel.get("name", ""), config, apps,
-                                 policies, reason, dns)
+                                 policies, reason, dns, groups)
 
 
 async def store_backup(kind: str, reason: str, label: str = "") -> tuple[str, str]:
@@ -1073,7 +1078,10 @@ async def routes_move(request: Request, hostname: str = Form(""), path: str = Fo
 
 # ------------------------------------------------------------- policies ---
 # Cloudflare ids are hex or UUIDs; anything else must not reach the API path.
-POLICY_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
+CF_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
+GROUP_PERMISSION = ("The API token may not change Access groups. Set \u201cAccess: "
+                    "Organizations, Identity Providers, and Groups\u201d to Edit on the token "
+                    "in the Cloudflare dashboard.")
 
 
 def policy_users(apps: list[dict], policy_id: str) -> list[str]:
@@ -1082,45 +1090,110 @@ def policy_users(apps: list[dict], policy_id: str) -> list[str]:
 
 
 def _same_ip(value: str) -> str:
-    """An entry already in the policy, in the form new input is compared in."""
+    """An entry already in the list, in the form new input is compared in."""
     try:
         return services.normalize_ip(value)
     except ValueError:
         return value
 
 
+def plan_include(holder: dict, typed_emails: str, typed_ips: str) -> dict:
+    """What saving these two lists would do to a policy or group. Entries that
+    were already there keep the exact spelling Cloudflare has."""
+    emails, email_errors = services.parse_entries(typed_emails, "email")
+    ips, ip_errors = services.parse_entries(typed_ips, "ip")
+    if email_errors or ip_errors:
+        return {"error": " ".join(email_errors + ip_errors)}
+    old_emails, old_ips, others = services.policy_entries(holder)
+    kept_emails = {e.lower(): e for e in old_emails}
+    kept_ips = {_same_ip(i): i for i in old_ips}
+    new_emails = [e for e in emails if e not in kept_emails]
+    return {
+        "error": "",
+        "new_emails": new_emails,
+        "added": new_emails + [i for i in ips if i not in kept_ips],
+        "removed": ([e for e in old_emails if e.lower() not in emails]
+                    + [i for i in old_ips if _same_ip(i) not in ips]),
+        "include": services.build_include(others, [kept_emails.get(e, e) for e in emails],
+                                          [kept_ips.get(i, i) for i in ips]),
+    }
+
+
+def change_summary(plan: dict) -> str:
+    return "; ".join(([f"added {', '.join(plan['added'])}"] if plan["added"] else [])
+                     + ([f"removed {', '.join(plan['removed'])}"] if plan["removed"] else []))
+
+
+async def safe_groups() -> dict[str, dict]:
+    """Empty when the token may not read groups; the pages then show ids."""
+    try:
+        return {g["id"]: g for g in await client().list_groups() if g.get("id")}
+    except CloudflareError as exc:
+        logger.info("could not read Access groups: %s", exc)
+        return {}
+
+
 @app.get("/policies", response_class=HTMLResponse)
 async def policies_page(request: Request):
     try:
-        policies, apps = await asyncio.gather(client().list_policies(),
-                                              client().list_access_apps())
+        policies, apps, groups = await asyncio.gather(
+            client().list_policies(), client().list_access_apps(), safe_groups())
     except CloudflareError as exc:
         return render(request, "policies.html", rows=[], err_msg=str(exc))
+    names = {gid: g.get("name") or gid for gid, g in groups.items()}
     rows = []
     for policy in sorted(policies, key=lambda p: (p.get("name") or "").lower()):
         emails, ips, others = services.policy_entries(policy)
+        # Most entries live in the groups a policy points at, so show those too.
+        for gid in services.group_ids(policy):
+            group_emails, group_ips, _ = services.policy_entries(groups.get(gid) or {})
+            emails += [e for e in group_emails if e not in emails]
+            ips += [i for i in group_ips if i not in ips]
         rows.append({"policy": policy, "emails": emails, "ips": ips,
-                     "others": [services.describe_rule(r) for r in others],
+                     "others": [services.describe_rule(r, names) for r in others],
                      "apps": policy_users(apps, policy.get("id") or "")})
     return render(request, "policies.html", rows=rows)
 
 
-async def render_policy_form(request: Request, policy_id: str, emails: str | None = None,
-                             ips: str | None = None, err_msg: str = "") -> Response:
-    if not POLICY_ID.fullmatch(policy_id or ""):
+async def render_policy_form(request: Request, policy_id: str,
+                             typed: dict[str, tuple[str, str]] | None = None,
+                             err_msg: str = "") -> Response:
+    """typed: what was entered per form ("policy" or a group id), to show again."""
+    if not CF_ID.fullmatch(policy_id or ""):
         return redirect("/policies", err="Unknown policy.")
     try:
-        policy, apps = await asyncio.gather(client().get_policy(policy_id),
-                                            client().list_access_apps())
+        policy, apps, policies, groups = await asyncio.gather(
+            client().get_policy(policy_id), client().list_access_apps(),
+            client().list_policies(), safe_groups())
     except CloudflareError as exc:
         return redirect("/policies", err=str(exc))
-    current_emails, current_ips, others = services.policy_entries(policy)
+    typed = typed or {}
+    names = {gid: g.get("name") or gid for gid, g in groups.items()}
+
+    def lists(key: str, holder: dict) -> tuple[str, str]:
+        if key in typed:
+            return typed[key]
+        emails, ips, _ = services.policy_entries(holder)
+        return "\n".join(emails), "\n".join(ips)
+
+    editable_groups = []
+    for gid in dict.fromkeys(services.group_ids(policy)):
+        if gid not in groups:
+            continue
+        emails, ips = lists(gid, groups[gid])
+        others = [p.get("name") or p.get("id") for p in policies
+                  if p.get("id") != policy_id and gid in services.group_ids(p)]
+        editable_groups.append({"group": groups[gid], "emails": emails, "ips": ips,
+                                "others": services.policy_entries(groups[gid])[2],
+                                "shared_with": others})
+    emails, ips = lists("policy", policy)
+    _, _, rest = services.policy_entries(policy)
     ctx = {"err_msg": err_msg} if err_msg else {}
-    return render(request, "policy.html", policy=policy,
-                  others=[services.describe_rule(r) for r in others],
-                  emails="\n".join(current_emails) if emails is None else emails,
-                  ips="\n".join(current_ips) if ips is None else ips,
-                  apps=policy_users(apps, policy_id), **ctx)
+    return render(request, "policy.html", policy=policy, groups=editable_groups,
+                  others=[services.describe_rule(r, names) for r in rest
+                          if not (isinstance(r, dict) and r.get("group", {}).get("id") in groups)],
+                  emails=emails, ips=ips, apps=policy_users(apps, policy_id),
+                  describe=services.describe_rule, **ctx)
 
 
 @app.get("/policy", response_class=HTMLResponse)
@@ -1130,15 +1203,16 @@ async def policy_form(request: Request):
 
 @app.post("/policy")
 async def policy_save(request: Request):
+    """Email addresses and IP addresses written straight into the policy."""
     form = await request.form()
     policy_id = str(form.get("id") or "")
-    typed_emails, typed_ips = str(form.get("emails") or ""), str(form.get("ips") or "")
+    typed = (str(form.get("emails") or ""), str(form.get("ips") or ""))
 
     def again(message: str):
         # Back to the form with what was typed, rather than losing it to a redirect.
-        return render_policy_form(request, policy_id, typed_emails, typed_ips, message)
+        return render_policy_form(request, policy_id, {"policy": typed}, message)
 
-    if not POLICY_ID.fullmatch(policy_id):
+    if not CF_ID.fullmatch(policy_id):
         return redirect("/policies", err="Unknown policy.")
     try:
         policy, apps = await asyncio.gather(client().get_policy(policy_id),
@@ -1146,53 +1220,90 @@ async def policy_save(request: Request):
     except CloudflareError as exc:
         return redirect("/policies", err=str(exc))
 
-    emails, email_errors = services.parse_entries(typed_emails, "email")
-    ips, ip_errors = services.parse_entries(typed_ips, "ip")
-    if email_errors or ip_errors:
-        return await again(" ".join(email_errors + ip_errors))
-
-    old_emails, old_ips, others = services.policy_entries(policy)
-    # Entries that were already there keep the exact spelling Cloudflare has.
-    kept_emails = {e.lower(): e for e in old_emails}
-    kept_ips = {_same_ip(i): i for i in old_ips}
-    added = ([e for e in emails if e not in kept_emails]
-             + [i for i in ips if i not in kept_ips])
-    removed = ([e for e in old_emails if e.lower() not in emails]
-               + [i for i in old_ips if _same_ip(i) not in ips])
+    plan = plan_include(policy, *typed)
     name = policy.get("name") or policy_id
     back = f"/policy?id={policy_id}"
-
-    if not added and not removed:
+    if plan["error"]:
+        return await again(plan["error"])
+    if not plan["added"] and not plan["removed"]:
         return redirect(back, ok="Nothing changed.")
-    if services.is_bypass(policy) and any(e not in kept_emails for e in emails):
+    if services.is_bypass(policy) and plan["new_emails"]:
         return await again("A bypass policy lets people in without logging in, so it cannot "
                            "know their email address. Put email addresses in an Allow "
                            "policy; IP addresses work here.")
-    include = services.build_include(others, [kept_emails.get(e, e) for e in emails],
-                                     [kept_ips.get(i, i) for i in ips])
-    if not include:
+    if not plan["include"]:
         return await again("A policy needs at least one rule. Leave one entry in, or "
                            "remove the policy from its applications in Cloudflare.")
-    if removed and not form.get("confirmed"):
+    if plan["removed"] and not form.get("confirmed"):
         users = policy_users(apps, policy_id)
         return confirmation_page(request, "/policy", form, [
-            f"Taken out of \u201c{name}\u201d: {', '.join(removed)}.",
+            f"Taken out of \u201c{name}\u201d: {', '.join(plan['removed'])}.",
             ("This policy is used by " + ", ".join(users) + ", so this changes who gets "
              "into all of them.") if users else "No application uses this policy right now.",
         ])
 
     payload = {k: v for k, v in policy.items() if k not in services.READ_ONLY_POLICY_FIELDS}
-    payload["include"] = include
+    payload["include"] = plan["include"]
     try:
         await client().update_policy(policy_id, payload)
     except CloudflareError as exc:
         return await again(str(exc))
     services.invalidate_overview()
+    changelog.record("policy edited", name, change_summary(plan), client_ip(request))
+    return redirect(back, ok=f"{name}: {change_summary(plan)}.")
 
-    parts = ([f"added {', '.join(added)}"] if added else []) + \
-            ([f"removed {', '.join(removed)}"] if removed else [])
-    changelog.record("policy edited", name, "; ".join(parts), client_ip(request))
-    return redirect(back, ok=f"{name}: " + "; ".join(parts) + ".")
+
+@app.post("/group")
+async def group_save(request: Request):
+    """Email addresses and IP addresses in an Access group a policy points at.
+    A group can sit in more than one policy, so every one of them changes."""
+    form = await request.form()
+    group_id, policy_id = str(form.get("id") or ""), str(form.get("policy") or "")
+    typed = (str(form.get("emails") or ""), str(form.get("ips") or ""))
+
+    def again(message: str):
+        return render_policy_form(request, policy_id, {group_id: typed}, message)
+
+    if not CF_ID.fullmatch(group_id) or not CF_ID.fullmatch(policy_id):
+        return redirect("/policies", err="Unknown group.")
+    try:
+        group, policies, apps = await asyncio.gather(
+            client().get_group(group_id), client().list_policies(), client().list_access_apps())
+    except CloudflareError as exc:
+        return redirect(f"/policy?id={policy_id}", err=str(exc))
+
+    plan = plan_include(group, *typed)
+    name = group.get("name") or group_id
+    back = f"/policy?id={policy_id}"
+    using = [p for p in policies if group_id in services.group_ids(p)]
+    if plan["error"]:
+        return await again(plan["error"])
+    if not plan["added"] and not plan["removed"]:
+        return redirect(back, ok="Nothing changed.")
+    if plan["new_emails"] and using and all(services.is_bypass(p) for p in using):
+        return await again(f"\u201c{name}\u201d is only used by bypass policies, which let "
+                           f"people in without logging in and so cannot know their email "
+                           f"address. IP addresses work here.")
+    if not plan["include"]:
+        return await again("A group needs at least one rule. Leave one entry in.")
+    if plan["removed"] and not form.get("confirmed"):
+        reached = sorted({a for p in using for a in policy_users(apps, p.get("id") or "")})
+        return confirmation_page(request, "/group", form, [
+            f"Taken out of the group \u201c{name}\u201d: {', '.join(plan['removed'])}.",
+            ("The group is in the policies " + ", ".join(p.get("name") or "unnamed" for p in using)
+             + (", which protect " + ", ".join(reached) if reached else "")
+             + ". All of them change.") if using else "No policy uses this group right now.",
+        ])
+
+    payload = {k: v for k, v in group.items() if k not in services.READ_ONLY_GROUP_FIELDS}
+    payload["include"] = plan["include"]
+    try:
+        await client().update_group(group_id, payload)
+    except CloudflareError as exc:
+        return await again(GROUP_PERMISSION if exc.status in (401, 403) else str(exc))
+    services.invalidate_overview()
+    changelog.record("group edited", name, change_summary(plan), client_ip(request))
+    return redirect(back, ok=f"{name}: {change_summary(plan)}.")
 
 
 @app.get("/changes", response_class=HTMLResponse)

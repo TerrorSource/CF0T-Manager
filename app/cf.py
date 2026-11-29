@@ -145,6 +145,17 @@ class CloudflareClient:
             "PUT", f"/accounts/{self.account_id}/access/policies/{policy_id}", json=payload
         )
 
+    async def list_groups(self) -> list[dict]:
+        return await self._paginated(f"/accounts/{self.account_id}/access/groups")
+
+    async def get_group(self, group_id: str) -> dict:
+        return await self._request("GET", f"/accounts/{self.account_id}/access/groups/{group_id}")
+
+    async def update_group(self, group_id: str, payload: dict) -> dict:
+        return await self._request(
+            "PUT", f"/accounts/{self.account_id}/access/groups/{group_id}", json=payload
+        )
+
     # ---------- dns ----------
     async def list_zones(self) -> list[dict]:
         return await self._paginated("/zones", {"account.id": self.account_id, "status": "active"})

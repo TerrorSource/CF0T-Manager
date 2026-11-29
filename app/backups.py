@@ -29,7 +29,7 @@ def backup_dir() -> Path:
 
 def build_payload(tunnel_id: str, tunnel_name: str, config: dict, apps: list[dict],
                   policies: list[dict], reason: str = "manual",
-                  dns: list[dict] | None = None) -> dict:
+                  dns: list[dict] | None = None, groups: list[dict] | None = None) -> dict:
     return {
         "format": FORMAT,
         "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -39,6 +39,8 @@ def build_payload(tunnel_id: str, tunnel_name: str, config: dict, apps: list[dic
         "tunnel_config": config,
         "access_apps": apps,
         "policies": policies,
+        # None, not [], when they could not be read, so a comparison skips them.
+        "access_groups": groups,
         "dns_zones": dns or [],
     }
 

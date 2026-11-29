@@ -56,7 +56,22 @@ def reset_state():
                      {"id": "pol2", "name": "Everyone-Policy", "decision": "allow",
                       "include": [{"everyone": {}}]},
                      {"id": "pol3", "name": "IP-Home-Policy", "decision": "bypass",
-                      "include": [{"ip": {"ip": "203.0.113.4"}}]}],
+                      "include": [{"ip": {"ip": "203.0.113.4"}}]},
+                     # The usual shape: the entries live in an Access group.
+                     {"id": "pol4", "name": "IP-Books-Policy", "decision": "bypass",
+                      "include": [{"group": {"id": "grp1"}}]},
+                     {"id": "pol5", "name": "Friends-Policy", "decision": "allow",
+                      "include": [{"group": {"id": "grp2"}}]},
+                     {"id": "pol6", "name": "Friends-Weekend-Policy", "decision": "allow",
+                      "include": [{"group": {"id": "grp2"}}]}],
+        "groups": [{"id": "grp1", "name": "IP Books", "is_default": False,
+                    "include": [{"ip": {"ip": "84.83.54.160/32"}},
+                                {"ip": {"ip": "2001:db8:7304::/64"}}],
+                    "exclude": [], "require": [], "created_at": "2026-01-01T00:00:00Z"},
+                   {"id": "grp2", "name": "Friends", "include": [
+                       {"email": {"email": "friend@example.org"}},
+                       {"email_domain": {"domain": "family.nl"}}],
+                    "exclude": [{"ip": {"ip": "192.0.2.1/32"}}], "require": []}],
     })
 
 
@@ -115,6 +130,23 @@ def handler(request: httpx.Request) -> httpx.Response:
                   if page == "1" else [])
     if path.endswith("/access/policies"):
         return ok(STATE["policies"] if page == "1" else [])
+    if path.endswith("/access/groups"):
+        return ok(STATE["groups"] if page == "1" else [])
+    if "/access/groups/" in path:
+        gid = path.rsplit("/", 1)[-1]
+        found = [g for g in STATE["groups"] if g["id"] == gid]
+        if not found:
+            return httpx.Response(404, json={"success": False, "result": None, "errors": [
+                {"code": 12130, "message": "access.api.error.not_found"}]})
+        if method == "PUT":
+            if STATE.get("groups_read_only"):
+                return httpx.Response(403, json={"success": False, "result": None, "errors": [
+                    {"code": 10000, "message": "Authentication error"}]})
+            for field in ("id", "created_at", "updated_at"):
+                assert field not in body, f"{field} is read-only and must not be sent back"
+            STATE["groups"][STATE["groups"].index(found[0])] = {"id": gid, **body}
+            return ok({"id": gid, **body})
+        return ok(found[0])
     if "/access/policies/" in path:
         pid = path.rsplit("/", 1)[-1]
         found = [p for p in STATE["policies"] if p["id"] == pid]
@@ -1442,3 +1474,94 @@ def test_policy_pages_list_and_link():
     assert "IP-Home-Policy" in page and "203.0.113.4" in page and "email domain makooy.nl" in page
     assert "Sonarr" in page, "shows which applications use a policy"
     assert 'href="/policy?id=pol1"' in tc.get("/").text, "the overview badge links to it"
+
+
+
+# ------------------------------------------------------------ access groups ---
+def _group(gid):
+    return next(g for g in STATE["groups"] if g["id"] == gid)
+
+
+def test_entries_in_a_group_are_shown_on_the_policy():
+    """A policy that only points at a group used to look empty."""
+    reset_state()
+    login()
+    page = tc.get("/policy?id=pol4").text
+    assert "Group: IP Books" in page and "84.83.54.160/32" in page and "2001:db8:7304::/64" in page
+    listing = tc.get("/policies").text
+    row = listing.split("IP-Books-Policy")[1].split("</tr>")[0]
+    assert "84.83.54.160/32" in row, "the overview shows what the group lets in"
+    shared = tc.get("/policy?id=pol5").text
+    assert "also in Friends-Weekend-Policy" in shared and "email domain family.nl" in shared
+
+
+def test_adding_an_ip_to_a_group_keeps_the_rest_of_it():
+    reset_state()
+    login()
+    (settings.data_dir / changelog.FILE).unlink(missing_ok=True)
+    r = post(tc, "/group", data={"id": "grp1", "policy": "pol4", "emails": "",
+                                 "ips": "84.83.54.160/32\n2001:db8:7304::/64\n198.51.100.20"},
+             follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/policy?id=pol4")
+    assert "err=" not in r.headers["location"], r.headers["location"]
+    group = _group("grp1")
+    assert group["include"][-1] == {"ip": {"ip": "198.51.100.20/32"}}
+    assert len(group["include"]) == 3 and group["name"] == "IP Books"
+    assert group["is_default"] is False and group["exclude"] == [], "a PUT replaces it all"
+    entry = changelog.entries()[0]
+    assert entry["action"] == "group edited" and entry["target"] == "IP Books"
+    assert entry["detail"] == "added 198.51.100.20/32"
+
+
+def test_taking_an_entry_out_of_a_shared_group_names_every_policy():
+    reset_state()
+    login()
+    data = {"id": "grp2", "policy": "pol5", "emails": "", "ips": ""}
+    r = post(tc, "/group", data=data, follow_redirects=False)
+    assert "Are you sure" in r.text and "friend@example.org" in r.text
+    assert "Friends-Policy" in r.text and "Friends-Weekend-Policy" in r.text
+    assert _group("grp2")["include"][0] == {"email": {"email": "friend@example.org"}}, "not yet"
+
+    r = post(tc, "/group", data={**data, "confirmed": "1"}, follow_redirects=False)
+    assert r.status_code == 303
+    group = _group("grp2")
+    assert group["include"] == [{"email_domain": {"domain": "family.nl"}}]
+    assert group["exclude"] == [{"ip": {"ip": "192.0.2.1/32"}}]
+
+
+def test_group_edits_that_cannot_work_are_refused():
+    reset_state()
+    login()
+    before = copy.deepcopy(STATE["groups"])
+    r = post(tc, "/group", data={"id": "grp1", "policy": "pol4",
+                                 "emails": "someone@example.org", "ips": "84.83.54.160/32"})
+    assert "only used by bypass policies" in r.text
+    assert "someone@example.org" in r.text, "what was typed is kept"
+    r = post(tc, "/group", data={"id": "grp1", "policy": "pol4", "emails": "",
+                                 "ips": "", "confirmed": "1"})
+    assert "needs at least one rule" in r.text
+
+    STATE["groups_read_only"] = True
+    r = post(tc, "/group", data={"id": "grp1", "policy": "pol4", "emails": "",
+                                 "ips": "84.83.54.160/32\n2001:db8:7304::/64\n198.51.100.5"})
+    assert "Organizations, Identity Providers, and Groups" in r.text and "to Edit" in r.text
+    assert STATE["groups"] == before
+
+
+def test_groups_are_backed_up_and_compared():
+    from app import drift
+    _fresh_backup_and_log()
+    stored = backups.read(backups.listing()[0]["name"])
+    assert [g["name"] for g in stored["access_groups"]] == ["IP Books", "Friends"]
+
+    post(tc, "/group", data={"id": "grp1", "policy": "pol4", "emails": "",
+                             "ips": "84.83.54.160/32\n2001:db8:7304::/64\n198.51.100.20"})
+    _group("grp2")["include"].append({"email": {"email": "stranger@example.org"}})
+    outside, through = tc.get("/drift").text.split("Made through this tool")
+    assert "Friends" in outside and "include: added stranger@example.org" in outside
+    assert "IP Books" in through and "198.51.100.20/32" in through
+
+    old = dict(stored)
+    old.pop("access_groups")
+    _, notes = drift.compare(old, stored)
+    assert any("no groups" in n for n in notes), "an older backup says so instead of guessing"

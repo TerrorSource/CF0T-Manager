@@ -181,28 +181,49 @@ def _apps(old: dict, new: dict, idp_names: dict[str, str]) -> list[dict]:
     return sorted(out, key=lambda d: d["name"].lower())
 
 
-# ---------------------------------------------------------------- policies ---
-def _policies(old: dict, new: dict) -> list[dict]:
-    before = {p.get("id"): p for p in old.get("policies") or [] if p.get("id")}
-    after = {p.get("id"): p for p in new.get("policies") or [] if p.get("id")}
+# ------------------------------------------------------- policies, groups ---
+def _rules_details(field: str, a: dict, b: dict) -> list[str]:
+    """Email addresses and IP addresses by name; everything else only by count,
+    because who a rule lets in is too long to print."""
+    old_emails, old_ips, old_rest = services.policy_entries({"include": a.get(field)})
+    new_emails, new_ips, new_rest = services.policy_entries({"include": b.get(field)})
     out = []
-    for key in after.keys() - before.keys():
-        out.append(_difference("policy", "added", after[key].get("name") or key))
-    for key in before.keys() - after.keys():
-        out.append(_difference("policy", "removed", before[key].get("name") or key))
-    for key in before.keys() & after.keys():
-        a, b = before[key], after[key]
+    added = [x for x in new_emails + new_ips if x not in old_emails + old_ips]
+    removed = [x for x in old_emails + old_ips if x not in new_emails + new_ips]
+    if added:
+        out.append(f"{field}: added {', '.join(added)}")
+    if removed:
+        out.append(f"{field}: removed {', '.join(removed)}")
+    if old_rest != new_rest:
+        out.append(f"{field}: other rules changed")
+    return out or [f"{field}: order changed"]
+
+
+def _rule_sets(old: dict, new: dict, key: str, kind: str) -> tuple[list[dict], list[str]]:
+    """Reusable policies or Access groups: both are named sets of rules."""
+    if old.get(key) is None or new.get(key) is None:
+        missing = "This backup holds no" if old.get(key) is None else "Cloudflare could not give the"
+        return [], [f"{missing} {kind}s, so those were not compared."] if kind == "group" else []
+    before = {p.get("id"): p for p in old.get(key) or [] if p.get("id")}
+    after = {p.get("id"): p for p in new.get(key) or [] if p.get("id")}
+    out = []
+    for item_id in after.keys() - before.keys():
+        out.append(_difference(kind, "added", after[item_id].get("name") or item_id))
+    for item_id in before.keys() - after.keys():
+        out.append(_difference(kind, "removed", before[item_id].get("name") or item_id))
+    for item_id in before.keys() & after.keys():
+        a, b = before[item_id], after[item_id]
         details = []
         for field in POLICY_FIELDS:
             if _same(a.get(field), b.get(field)):
                 continue
-            label = field.replace("_", " ")
-            # Who a policy lets in is the part that matters, and too long to print.
-            details.append(f"{label} changed" if field in ("include", "exclude", "require")
-                           else _detail(label, a.get(field), b.get(field)))
+            if field in ("include", "exclude", "require"):
+                details += _rules_details(field, a, b)
+            else:
+                details.append(_detail(field.replace("_", " "), a.get(field), b.get(field)))
         if details:
-            out.append(_difference("policy", "changed", b.get("name") or key, details))
-    return sorted(out, key=lambda d: d["name"].lower())
+            out.append(_difference(kind, "changed", b.get("name") or item_id, details))
+    return sorted(out, key=lambda d: d["name"].lower()), []
 
 
 # --------------------------------------------------------------------- dns ---
@@ -269,9 +290,11 @@ def compare(old: dict, new: dict,
         notes.append(f"This backup is of the tunnel {old_tunnel.get('name') or old_tunnel['id']}, "
                      f"not the one selected now, so the routes will not line up.")
     dns, dns_notes = _dns(old, new)
+    policies, _ = _rule_sets(old, new, "policies", "policy")
+    groups, group_notes = _rule_sets(old, new, "access_groups", "group")
     differences = [*_routes(old, new), *_apps(old, new, idp_names or {}),
-                   *_policies(old, new), *dns]
-    return differences, notes + dns_notes
+                   *policies, *groups, *dns]
+    return differences, notes + group_notes + dns_notes
 
 
 def _mentions(text: str, hostname: str) -> bool:
@@ -282,8 +305,9 @@ def _mentions(text: str, hostname: str) -> bool:
 def _explains(entry: dict, difference: dict) -> bool:
     if difference["order"]:
         return entry.get("action") == "reordered"
-    if difference["kind"] == "policy":
-        return entry.get("action") == "policy edited" and entry.get("target") == difference["name"]
+    if difference["kind"] in ("policy", "group"):
+        return (entry.get("action") == f"{difference['kind']} edited"
+                and entry.get("target") == difference["name"])
     text = f"{entry.get('target') or ''} {entry.get('detail') or ''}"
     return any(_mentions(text, host) for host in difference["hostnames"])
 

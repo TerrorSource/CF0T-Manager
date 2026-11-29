@@ -142,8 +142,9 @@ ONE_TIME_PIN = "onetimepin"
 BYPASS = "bypass"
 
 
-# Fields a reusable policy returns but that are not part of what a PUT sets.
+# Fields a reusable policy or an Access group returns but that a PUT does not set.
 READ_ONLY_POLICY_FIELDS = ("id", "uid", "created_at", "updated_at", "app_count", "reusable")
+READ_ONLY_GROUP_FIELDS = ("id", "uid", "created_at", "updated_at")
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 
@@ -196,11 +197,20 @@ def parse_entries(text: str, kind: str) -> tuple[list[str], list[str]]:
     return out, errors
 
 
-def describe_rule(rule: Any) -> str:
+def group_ids(holder: dict) -> list[str]:
+    """The Access groups a policy points at, in Include, Exclude or Require."""
+    return [r["group"].get("id") or "" for key in ("include", "exclude", "require")
+            for r in holder.get(key) or []
+            if isinstance(r, dict) and isinstance(r.get("group"), dict)]
+
+
+def describe_rule(rule: Any, group_names: dict[str, str] | None = None) -> str:
     """'{"email_domain": {"domain": "x.nl"}}' -> 'email domain x.nl'."""
     if not isinstance(rule, dict) or not rule:
         return "unreadable rule"
     kind, value = next(iter(rule.items()))
+    if kind == "group" and isinstance(value, dict) and value.get("id") in (group_names or {}):
+        return f"group {group_names[value['id']]}"
     detail = ""
     if isinstance(value, dict):
         detail = next((str(v) for v in value.values() if isinstance(v, (str, int))), "")

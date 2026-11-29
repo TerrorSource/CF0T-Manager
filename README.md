@@ -58,8 +58,9 @@ Open `http://<your-nas-ip>:8099`. The tabs:
   origin options cloudflared supports: `noTLSVerify` for a self-signed origin
   like Proxmox, HTTP/2, host header, connect timeout.
 - **Policies** — your reusable policies, with the email addresses and IP
-  addresses each one lets in. Add or remove them here; taking one out asks first,
-  because the change reaches every application that uses the policy. Other rule
+  addresses each one lets in, including those in the Access groups a policy
+  points at. Add or remove them here, in the policy or in its group; taking one
+  out asks first and names every policy and application it reaches. Other rule
   types, Exclude and Require are left as they are.
 - **Backup** — download the whole configuration, or keep copies in `/data`.
   Restoring always shows the difference first.
@@ -83,7 +84,7 @@ Dashboard → *My Profile* → *API Tokens* → *Create Token* → *Create Custo
 |---|---|---|
 | Account | Cloudflare Tunnel | Edit |
 | Account | Access: Apps and Policies | Edit |
-| Account | Access: Organizations, Identity Providers, and Groups | Read |
+| Account | Access: Organizations, Identity Providers, and Groups | Edit *(Read is enough unless you edit groups)* |
 | Zone | DNS | Edit *(optional, for DNS records)* |
 | Zone | Zone | Read *(optional, for the domain dropdown)* |
 
@@ -155,7 +156,7 @@ anything, and logs you in. One tunnel on the account is selected for you.
 ## Backups
 
 A backup holds every ingress rule on the tunnel, all Access applications, the
-reusable policies and the address records of every zone. Three kinds are kept in
+reusable policies, the Access groups and the address records of every zone. Three kinds are kept in
 `/data/backups`:
 
 - **automatic** — every 24 hours. The schedule looks at how old the newest one
