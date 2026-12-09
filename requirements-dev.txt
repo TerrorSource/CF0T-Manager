@@ -1,4 +1,4 @@
 -r requirements.txt
 pytest==9.2.0
 # Starlette's TestClient runs on httpx2; plain httpx there is deprecated.
-httpx2==2.16.2
+httpx2==2.18.0
